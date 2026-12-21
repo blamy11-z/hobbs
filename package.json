@@ -1,0 +1,17 @@
+{
+  "name": "hobbs",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A night crew that breaks your code on purpose and writes the tests that should have noticed.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "hobbs": "node src/cli.ts",
+    "test": "vitest run",
+    "test:sample": "vitest run --dir sample/tear-here/tests",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": { "@future-agi/omega-core": "1.9.0", "typescript": "^5.9.0" },
+  "devDependencies": { "@types/node": "^24.0.0", "vitest": "^5.1.2" }
+}
