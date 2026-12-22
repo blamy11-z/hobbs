@@ -52,16 +52,66 @@ describe('buildReport', () => {
   });
 });
 
+const part = (page: string, title: string) => page.split(`## ${title}\n\n`)[1]?.split(/\n\n(?:## |<details>)/)[0] ?? '';
+const bullets = (page: string, title: string) => part(page, title).split('\n').filter((line) => line.startsWith('- '));
+const gap = (id: string, fn: string, line: number, op = 'condition', before = 'ready', after = 'false') =>
+  event('break.tested', { sweep: 'before', id, file: 'src/a.ts', fn, line, op, before, after, verdict: 'missed' });
+
 describe('renderMarkdown', () => {
-  it('says the result first, then merged, wrong and remaining work', () => {
+  it('says the result first, then what was won, what to do and what went wrong', () => {
     const page = renderMarkdown(buildReport(events));
     expect(page.split('\n')[0]).toBe('I broke your code 4 times. Your tests noticed 1. Now they notice 2.');
-    expect(page.indexOf('## Merged')).toBeLessThan(page.indexOf('## What went wrong'));
-    expect(page.indexOf('## What went wrong')).toBeLessThan(page.indexOf('## Still needs a person'));
-    expect(page).toContain('before `a < b`, after `a <= b`');
-    expect(page).toContain('down for 2 min 5 s');
-    expect(page).toContain('Waited 1 h 5 min');
-    expect(page.split('## Still needs a person')[1]?.match(/Write a test/g)).toHaveLength(1);
+    const order = ['## What your tests notice now', '## Needs you', '## What went wrong', '## Judged harmless', '<details>'].map((title) => page.indexOf(title));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order).not.toContain(-1);
+    expect(part(page, 'What went wrong')).toContain('down for 2 min 5 s');
+    expect(part(page, 'What went wrong')).toContain('Waited 1 h 5 min in total, 1 time: usage limit.');
+    expect(part(page, 'Judged harmless')).toContain('1 break');
+    expect(page).toContain('| 3 | `Hub.create` |'.replace('`Hub.create`', 'Hub.create'));
+  });
+
+  it('names a merged pull request by its title', () => {
+    const merged = event('case.merged', { caseId: 'c1', title: 'Notice when a null sticker breaks the load' });
+    const page = renderMarkdown(buildReport([...events, merged]));
+    expect(part(page, 'What your tests notice now')).toBe(`- [A null sticker breaks the load](<${url}>): \`Hub.create\`, catches 1 break`);
+  });
+
+  it('falls back to the function name without a title', () => {
+    const page = renderMarkdown(buildReport(events));
+    expect(part(page, 'What your tests notice now')).toBe(`- [Hub.create](<${url}>), catches 1 break`);
+  });
+
+  it('tells when the shift ran, what it cost and whether anybody touched it', () => {
+    const written = (costUsd?: number) => event('case.written', { caseId: 'c', costUsd });
+    const shift = [
+      { t: '2026-01-01T22:00:00.000Z', kind: 'shift.started' as const }, written(1.2), written(0.05),
+      { t: '2026-01-02T06:00:00.000Z', kind: 'shift.ended' as const },
+    ];
+    expect(renderMarkdown(buildReport(shift))).toContain(
+      '2026-01-01 22:00 to 2026-01-02 06:00 UTC, 8 h 0 min. 0 pull requests merged, models cost $1.25, nobody touched it.',
+    );
+    expect(renderMarkdown(buildReport(events))).not.toContain('nobody touched it');
+    expect(renderMarkdown(buildReport([written()]))).toContain('model cost not logged');
+    expect(renderMarkdown(buildReport([written(2), written()]))).toContain('models cost at least $2.00');
+  });
+
+  it('asks for at most five things, open pull requests first', () => {
+    const open = event('case.pr', { caseId: 'p', fn: 'waiting', url });
+    const gaps = ['a', 'b', 'c', 'd', 'e'].map((fn, index) => gap(`g${index}`, fn, index + 20));
+    const big = [gap('x1', 'big', 11, 'number', '1', '2'), gap('x2', 'big', 12), gap('x3', 'big', 13, 'call', 'save()', ';')];
+    const limit = gap('k', '(module)', 2, 'number', '80', '81');
+    const lines = bullets(renderMarkdown(buildReport([...gaps, ...big, limit, open])), 'Needs you');
+    expect(lines).toHaveLength(5);
+    expect(lines[0]).toContain('Open, not merged: [waiting]');
+    expect(lines[1]).toBe('- `big`: 3 missed breaks, lines 11-13. Try line 12, `ready` becoming `false`.');
+    expect(lines[3]).toContain('1 limit at the top level (line 2) can be off by one');
+    expect(lines[4]).toContain('4 more functions');
+  });
+
+  it('groups dropped cases by reason and cuts long ones', () => {
+    const drop = (caseId: string, fn: string) => event('case.dropped', { caseId, fn, reason: 'x'.repeat(300) });
+    const lines = bullets(renderMarkdown(buildReport([drop('1', 'open'), drop('2', 'close')])), 'What went wrong');
+    expect(lines).toEqual([`- Gave up on 2 cases (\`open\`, \`close\`): ${'x'.repeat(157)}...`]);
   });
 
   it('is calm about an empty log', () => {
@@ -79,6 +129,21 @@ describe('renderHtml', () => {
     expect(page).toContain('name="viewport"');
     expect(page).not.toMatch(/<script|<link|<img|@import|url\(|gradient/);
     expect(page).toContain(`<a href="${url}">`);
+  });
+
+  it('draws one pin per break and keeps the full list closed', () => {
+    const svg = page.slice(page.indexOf('<svg'), page.indexOf('</svg>'));
+    expect(svg).toContain('<title>4 breaks');
+    expect(svg.match(/class="before"/g)).toHaveLength(1);
+    expect(svg.match(/class="tonight"/g)).toHaveLength(1);
+    expect(svg.match(/class="missed"/g)).toHaveLength(2);
+    expect(page).toContain('<details>\n<summary>Every break still missed (2)');
+    expect(page).toContain('<meta name="color-scheme" content="light dark">');
+  });
+
+  it('wraps many pins into rows of equal length', () => {
+    const many = Array.from({ length: 441 }, (_, index) => tested(`p${index}`, 'caught'));
+    expect(renderHtml(buildReport(many))).toContain('viewBox="0 0 315 168"');
   });
 
   it('escapes text from the code and the log', () => {
