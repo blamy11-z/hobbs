@@ -9,14 +9,36 @@ a report on your desk.
 
 Hobbs never edits your production code. It can only add tests.
 
-> In 1851 the locksmith Alfred Charles Hobbs opened, in public, the locks everyone trusted. He did it to show
-> where they were weak.
+## What it did in one night
+
+<a href="https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html"><picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/first-night-dark.svg">
+<img src="docs/first-night-light.svg" alt="441 pins, one for each break: 263 short, 105 tall and brass, 73 dots. Under them the night as a bar: work, waits and two stops." width="760">
+</picture></a>
+
+One pin is one break. Short: the tests noticed it from the start. Brass: they notice it since that night. Dot: still
+missed. The bar below is the night: brass is work, grey is waiting for the model's usage limit, a gap is where the
+process was dead.
+
+| | December 22, 2026, times in UTC |
+|---|---|
+| **Found** | 441 breaks in one real file. The tests it shipped with noticed 263 and stayed green for the other 178 |
+| **Added** | [36 pull requests](https://github.com/blamy11-z/hobbs/pulls?q=is%3Apr+is%3Amerged) with nothing but tests, each merged after a green SonarQube gate. Now 368 breaks are noticed. Before that night every test would have stayed green if [a 13th layer were accepted](https://github.com/blamy11-z/hobbs/pull/1), [strangers saw the gift](https://github.com/blamy11-z/hobbs/pull/15) or [a failed save dropped changes](https://github.com/blamy11-z/hobbs/pull/22) |
+| **Killed, then carried on** | The process was killed at 11:24:18, while Tirion was writing a test, and started again 14 seconds later. It repeated that one step and nothing before it. The test was merged at 11:26:38 as [pull request 9](https://github.com/blamy11-z/hobbs/pull/9) |
+| **Alone** | 8 hours and 31 minutes without a hand on it, from 11:24 to 19:56 |
+
+**[Open the morning report](https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html)** ·
+[the log](runs/2026-12-22T07-10-11-319Z/night-shift.log) · [check it in five minutes](JUDGES.md) ·
+[SonarQube project](https://sonarcloud.io/summary/overall?id=blamy11-z_hobbs)
 
 Built with [Tirion](https://github.com/tirioncode/tirion), runs on [Omega](https://github.com/future-agi/omega),
 checked by [SonarQube Cloud](https://sonarcloud.io/summary/overall?id=blamy11-z_hobbs).
 Made for the Night Shift hackathon, December 17 to 23, 2026.
 
-## Try it in a minute, without any account
+> In 1851 the locksmith Alfred Charles Hobbs opened, in public, the locks everyone trusted. He did it to show
+> where they were weak.
+
+## Pull the plug yourself: one minute, no account
 
 ```
 git clone https://github.com/blamy11-z/hobbs
