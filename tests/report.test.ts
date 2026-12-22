@@ -52,16 +52,16 @@ describe('buildReport', () => {
   });
 });
 
-const part = (page: string, title: string) => page.split(`## ${title}\n\n`)[1]?.split(/\n\n(?:## |<details>)/)[0] ?? '';
+const part = (page: string, title: string) => page.split(`## ${title}\n\n`)[1]?.split(/\n\n(?:## |<details>|Hobbs\. )/)[0] ?? '';
 const bullets = (page: string, title: string) => part(page, title).split('\n').filter((line) => line.startsWith('- '));
 const gap = (id: string, fn: string, line: number, op = 'condition', before = 'ready', after = 'false') =>
   event('break.tested', { sweep: 'before', id, file: 'src/a.ts', fn, line, op, before, after, verdict: 'missed' });
 
 describe('renderMarkdown', () => {
-  it('says the result first, then what was won, what to do and what went wrong', () => {
+  it('greets, says the result, then what to do, what went wrong and what was won', () => {
     const page = renderMarkdown(buildReport(events));
-    expect(page.split('\n')[0]).toBe('I broke your code 4 times. Your tests noticed 1. Now they notice 2.');
-    const order = ['## What your tests notice now', '## Needs you', '## What went wrong', '## Judged harmless', '<details>'].map((title) => page.indexOf(title));
+    expect(page.split('\n\n').slice(0, 2)).toEqual(['Good morning.', 'I broke your code 4 times. Your tests noticed 1. Now they notice 2.']);
+    const order = ['## Needs you', '## What went wrong', '## What your tests notice now', '## Judged harmless', '<details>'].map((title) => page.indexOf(title));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(order).not.toContain(-1);
     expect(part(page, 'What went wrong')).toContain('down for 2 min 5 s');
@@ -88,9 +88,10 @@ describe('renderMarkdown', () => {
       { t: '2026-01-02T06:00:00.000Z', kind: 'shift.ended' as const },
     ];
     expect(renderMarkdown(buildReport(shift))).toContain(
-      '2026-01-01 22:00 to 2026-01-02 06:00 UTC, 8 h 0 min. 0 pull requests merged, models cost $1.25, nobody touched it.',
+      '2026-01-01 22:00 to 2026-01-02 06:00 UTC, 8 h 0 min. 0 pull requests merged, models cost $1.25, no restart needed.',
     );
-    expect(renderMarkdown(buildReport(events))).not.toContain('nobody touched it');
+    expect(renderMarkdown(buildReport(events))).not.toContain('no restart needed');
+    expect(renderMarkdown(buildReport(shift))).not.toContain('nobody touched it');
     expect(renderMarkdown(buildReport([written()]))).toContain('model cost not logged');
     expect(renderMarkdown(buildReport([written(2), written()]))).toContain('models cost at least $2.00');
   });
@@ -108,10 +109,16 @@ describe('renderMarkdown', () => {
     expect(lines[4]).toContain('4 more functions');
   });
 
-  it('groups dropped cases by reason and cuts long ones', () => {
-    const drop = (caseId: string, fn: string) => event('case.dropped', { caseId, fn, reason: 'x'.repeat(300) });
+  it('groups dropped cases by reason and cuts long ones at a word', () => {
+    const drop = (caseId: string, fn: string) => event('case.dropped', { caseId, fn, reason: 'word '.repeat(60) });
     const lines = bullets(renderMarkdown(buildReport([drop('1', 'open'), drop('2', 'close')])), 'What went wrong');
-    expect(lines).toEqual([`- Gave up on 2 cases (\`open\`, \`close\`): ${'x'.repeat(157)}...`]);
+    expect(lines).toEqual([`- Gave up on 2 cases (\`open\`, \`close\`): ${'word '.repeat(31).trim()}...`]);
+  });
+
+  it('treats reasons that differ only in the run as one and drops the test path', () => {
+    const drop = (run: number) => event('case.dropped', { caseId: `r${run}`, fn: `f${run}`, reason: `the tests failed (run ${run} of 3): sample/tests/a.hobbs.test.ts > limits keeps 3` });
+    const lines = bullets(renderMarkdown(buildReport([drop(1), drop(2), drop(3)])), 'What went wrong');
+    expect(lines).toEqual(['- Gave up on 3 cases (`f1`, `f2`, `f3`): the tests failed: limits keeps 3.']);
   });
 
   it('counts breaks caught on the side instead of calling them a failure', () => {
@@ -129,13 +136,13 @@ describe('renderMarkdown', () => {
     expect(buildReport([...log, tested('3', 'missed', 'after')]).caughtOnTheSide).toBe(0);
   });
 
-  it('names a break that was opened more than twice, and when', () => {
+  it('says how often and how fast the same break was opened', () => {
     const at = (time: string, caseId: string): Event => ({
       t: `2026-01-01T${time}:00.000Z`, kind: 'case.opened', case: { id: caseId, fn: 'Hub.create', breaks: [change('9')] },
     });
     const log = [at('11:06', 'a'), at('11:07', 'b'), at('11:08', 'c')];
     expect(bullets(renderMarkdown(buildReport(log)), 'What went wrong')).toEqual([
-      '- `Hub.create` in src/a.ts, line 3: `a < b` becoming `a <= b`, was opened 3 times between 2026-01-01 11:06 and 2026-01-01 11:08 UTC.',
+      '- I opened the same break 3 times in 2 min 0 s: `Hub.create` in src/a.ts, line 3: `a < b` becoming `a <= b`.',
     ]);
     expect(buildReport(log.slice(1)).reopened).toEqual([]);
   });
@@ -163,6 +170,66 @@ describe('renderMarkdown', () => {
     expect(page).toContain('I have not broken your code yet.');
     expect(page).toContain('Nothing went wrong.');
     expect(page).toContain('has not ended');
+    expect(page).not.toContain('I only add tests');
+    expect(renderHtml(buildReport([]))).not.toMatch(/<footer>|<svg/);
+  });
+
+  it('signs off on the last line', () => {
+    expect(renderMarkdown(buildReport(events)).trimEnd().split('\n').at(-1)).toBe('Hobbs. I only add tests. Your code is as you left it.');
+  });
+
+  const merged = (id: string, ops: string[]) => [
+    event('case.opened', { case: { id, fn: id, breaks: ops.map((op, index) => ({ ...change(`${id}-${index}`), op })) } }),
+    event('case.proved', { caseId: id, ok: true, catches: ops.map((_, index) => `${id}-${index}`) }),
+    event('case.merged', { caseId: id }),
+  ];
+
+  it('shows the six strongest new tests and folds the others away', () => {
+    const log = [
+      ...['n1', 'n2', 'n3', 'n4', 'n5'].flatMap((id) => merged(id, ['number'])),
+      ...merged('clear', ['condition']),
+      ...merged('double', ['number', 'number']),
+      tested('side', 'missed'), tested('side', 'caught', 'after'),
+    ];
+    const page = renderMarkdown(buildReport(log));
+    const open = bullets(page, 'What your tests notice now');
+    expect(open.map((line) => line.split(',')[0])).toEqual(['- `double`', '- `clear`', '- `n1`', '- `n2`', '- `n3`', '- `n4`', '- The new tests also caught 1 break on the side']);
+    expect(page).toContain('own.\n\n<details>\n<summary>The other 1 new test</summary>\n\n- `n5`, catches 1 break\n\n</details>');
+    expect(renderHtml(buildReport(log))).toContain('own.</li></ul>\n<details>\n<summary>The other 1 new test</summary>\n<ul><li><code>n5</code>, catches 1 break</li></ul>\n</details></section>');
+    expect(renderMarkdown(buildReport(log.slice(3)))).not.toContain('The other');
+  });
+
+  const at = (time: string, kind: EventKind, data = {}): Event => ({ t: `2026-01-01T${time}Z`, kind, ...data });
+
+  it('says when a stopped shift was picked up, with the date only on another day', () => {
+    const log = [at('22:00:00', 'shift.started'), at('23:10:00', 'shift.resumed', { downMs: 15_000, inFlight: 'case 225e9a64 at write' })];
+    expect(renderMarkdown(buildReport(log))).toContain('- Stopped during case 225e9a64 at write, down for 15 s. Picked it up at 23:10 UTC from that step.');
+    const next: Event = { t: '2026-01-02T01:05:00Z', kind: 'shift.resumed', downMs: 1000 };
+    expect(renderMarkdown(buildReport([...log, next]))).toContain('Picked it up at 2026-01-02 01:05 UTC from that step.');
+  });
+
+  it('tells how the night went and leaves the model limit out of what went wrong', () => {
+    const log = [
+      at('00:00:00', 'shift.started'),
+      at('01:00:00', 'wait', { ms: 7_200_000, reason: 'model limit' }),
+      at('03:30:00', 'wait', { ms: 600_000, reason: 'GitHub unreachable' }),
+      at('04:00:00', 'shift.ended'),
+    ];
+    const page = renderMarkdown(buildReport(log));
+    expect(page.split('\n\n')[3]).toBe('Worked 1 h 50 min, slept 2 h 10 min waiting for the model limit and other things.');
+    expect(part(page, 'What went wrong')).toBe('- Waited 10 min 0 s in total, 1 time: GitHub unreachable.');
+  });
+
+  it('counts a crash during a wait once, as down', () => {
+    const log = [
+      at('00:00:00', 'shift.started'),
+      at('01:00:00', 'wait', { ms: 7_200_000, reason: 'model limit' }),
+      at('02:00:00', 'shift.resumed', { downMs: 600_000 }),
+      at('04:00:00', 'shift.ended'),
+    ];
+    const data = buildReport(log);
+    expect(renderMarkdown(data)).toContain('Worked 3 h 0 min, slept 50 min 0 s waiting for the model limit, was down 10 min 0 s.');
+    expect(renderHtml(data)).toContain('<figcaption>Brass: working (3 h 0 min). Grey: asleep, waiting for the model limit (50 min 0 s). Gap: the process was down (10 min 0 s).</figcaption>');
   });
 });
 
@@ -183,6 +250,34 @@ describe('renderHtml', () => {
     expect(svg.match(/class="missed"/g)).toHaveLength(2);
     expect(page).toContain('<details>\n<summary>Every break still missed (2)');
     expect(page).toContain('<meta name="color-scheme" content="light dark">');
+  });
+
+  it('greets quietly, signs off and orders the sections like the markdown', () => {
+    expect(page).toContain('<p class="hello">Good morning.</p>\n<h1>');
+    expect(page).toContain('<footer>Hobbs. I only add tests. Your code is as you left it.</footer>\n</main>');
+    expect([...page.matchAll(/<h2>([^<]+)/g)].map((match) => match[1])).toEqual(['Needs you', 'What went wrong', 'What your tests notice now', 'Judged harmless']);
+  });
+
+  it('says on each pin what its break was', () => {
+    const numbered = event('break.tested', { sweep: 'before', ...change('n'), fn: '(module)', line: 11, before: '12', after: '13', verdict: 'missed' });
+    const caught = tested('n', 'caught', 'after');
+    const html = renderHtml(buildReport([numbered, { ...caught, fn: '(module)', line: 11, before: '12', after: '13' }]));
+    expect(html).toContain('<title>line 11, top level: 12 becoming 13, noticed since tonight</title></line>');
+    expect(page).toContain('<title>line 3, Hub.create: a &lt; b becoming a &lt;= b, still missed</title></circle>');
+  });
+
+  it('draws the night under the pins, with a gap even for a short stop', () => {
+    const log = [
+      { t: '2026-01-01T00:00:00Z', kind: 'shift.started' as const },
+      { t: '2026-01-01T10:00:00Z', kind: 'shift.resumed' as const, downMs: 15_000 },
+      { t: '2026-01-01T12:00:00Z', kind: 'shift.ended' as const },
+    ];
+    const html = renderHtml(buildReport([tested('1', 'caught'), ...log]));
+    expect(html).toMatch(/<\/figure>\n<figure class="night">\n<svg viewBox="0 0 350 10"/);
+    expect(html).toMatch(/<rect class="down" x="[\d.]+" y="0" width="1.00"/);
+    expect(html).not.toContain('class="sleep" x');
+    expect(html).not.toContain('Grey:');
+    expect(renderHtml(buildReport([]))).not.toContain('class="night"');
   });
 
   it('wraps many pins into rows of equal length', () => {

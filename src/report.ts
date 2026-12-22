@@ -27,6 +27,8 @@ export interface Report {
   missed: (ReportBreak & { harmless: boolean })[];
   // One per break, in source order.
   pins: Pin[];
+  // The break behind each pin, so that a pin can say what it was.
+  pinned: ReportBreak[];
 }
 
 interface CaseState {
@@ -264,14 +266,20 @@ export function buildReport(events: Event[]): Report {
       return item ? [{ ...item, harmless: state.harmless.has(id) }] : [];
     }),
     pins: ids.map((id) => pinFor(state, id, missed)),
+    pinned: ids.map((id) => state.breaks.get(id) ?? toBreak({ id })),
   };
 }
 
 // One outline shared by both formats, so that they cannot say different things.
 type Part = string | { code: string } | { link: string; label: string };
 type Line = Part[];
-interface Section { title: string; empty: string; lines: Line[] }
+interface Folded { summary: string; lines: Line[] }
+interface Section { title: string; empty: string; lines: Line[]; more?: Folded }
 
+const GREETING = 'Good morning.';
+const SIGN_OFF = 'Hobbs. I only add tests. Your code is as you left it.';
+const MODEL_LIMIT = 'model limit';
+const NOTICED_LINES = 6;
 const NEEDS_LINES = 5;
 const REASON_LENGTH = 160;
 const EXAMPLES = 3;
@@ -314,7 +322,8 @@ function price(data: Report): string {
 
 function subtitle(data: Report): string {
   const facts = [`${counted(data.merged.length, 'pull request')} merged`, price(data)];
-  if (data.from && data.crashes.length === 0) facts.push('nobody touched it');
+  // The log knows about restarts only, not about who looked or typed.
+  if (data.from && data.crashes.length === 0) facts.push('no restart needed');
   const sentence = facts.join(', ');
   const stretch = data.longestStretch === undefined ? '' : ` The longest stretch without a restart was ${duration(data.longestStretch)}.`;
   return `${times(data)} ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.${stretch}`;
@@ -424,37 +433,120 @@ function needs(data: Report): Line[] {
   return [...lines.slice(0, shown), ...kept, closingLine(hiddenPrs, hiddenFunctions, hiddenConstants)];
 }
 
-const cut = (value: string) => (value.length > REASON_LENGTH ? `${value.slice(0, REASON_LENGTH - 3)}...` : value);
+// A first word longer than the room stays whole, because half a word misleads.
+function cut(value: string): string {
+  if (value.length <= REASON_LENGTH) return value;
+  const room = REASON_LENGTH - 3;
+  const before = value.lastIndexOf(' ', room);
+  const end = before > 0 ? before : value.indexOf(' ', room);
+  return end < 0 ? value : `${value.slice(0, end).replace(/[,;:]$/, '')}...`;
+}
+
+// The run number differs between cases that failed for the same cause.
+const cause = (reason: string) => reason.replace(/\s*\(run \d+ of \d+\)/g, '');
+// The test name says enough; its path only pushes it out of the line.
+const withoutPaths = (reason: string) => reason.replace(/[^\s;,]*\.(?:test|spec)\.[cm]?[jt]sx? > /g, '');
 const sentenceEnd = (value: string) => (/[.!?]$/.test(value) ? value : `${value}.`);
 
 function droppedLine(group: ReportCase[]): Line {
   const names = [...new Set(group.map((value) => value.fn || value.file || value.id))];
   const parts = names.flatMap((name, index): Line => [index === 0 ? '' : ', ', named(name)]);
-  return [`Gave up on ${counted(group.length, 'case')} (`, ...parts, `): ${sentenceEnd(cut(group[0]!.reason!))}`];
+  return [`Gave up on ${counted(group.length, 'case')} (`, ...parts, `): ${sentenceEnd(cut(withoutPaths(cause(group[0]!.reason!))))}`];
 }
 
 function reopenedLine(value: Report['reopened'][number]): Line {
   const what: Line = value.file === ''
-    ? ['Break ', { code: value.id }]
+    ? ['break ', { code: value.id }]
     : [named(value.fn), ` in ${value.file}, line ${value.line}: `, ...changed(value)];
-  return [...what, `, was opened ${value.times} times between ${when(value.from)} and ${when(value.to)} UTC.`];
+  return [`I opened the same break ${value.times} times in ${duration(span(value.from, value.to))}: `, ...what, '.'];
 }
 
-function noticedLines(data: Report): Line[] {
-  const side = data.caughtOnTheSide;
-  const lines = data.merged.map(mergedLine);
-  if (side === 0) return lines;
-  return [...lines, [`The new tests also caught ${counted(side, 'break')} on the side, without a pull request of ${side === 1 ? 'its' : 'their'} own.`]];
+const bestClarity = (value: ReportCase) => Math.min(CLEAREST.length + 2, ...value.breaks.map(clarity));
+
+function sideLines(side: number): Line[] {
+  if (side === 0) return [];
+  return [[`The new tests also caught ${counted(side, 'break')} on the side, without a pull request of ${side === 1 ? 'its' : 'their'} own.`]];
+}
+
+function noticedSection(data: Report): Section {
+  // The sort is stable, so equal cases stay in log order.
+  const ranked = [...data.merged].sort((a, b) => b.caught - a.caught || bestClarity(a) - bestClarity(b)).map(mergedLine);
+  const rest = ranked.slice(NOTICED_LINES);
+  return {
+    title: 'What your tests notice now',
+    empty: 'Nothing new: no pull request was merged, so the locks are as I found them.',
+    lines: [...ranked.slice(0, NOTICED_LINES), ...sideLines(data.caughtOnTheSide)],
+    more: rest.length > 0 ? { summary: `The other ${counted(rest.length, 'new test')}`, lines: rest } : undefined,
+  };
+}
+
+type Interval = [start: number, end: number];
+// Times are milliseconds since the start of the shift.
+interface Night { total: number; worked: number; slept: number; down: number; sleeps: Interval[]; downs: Interval[] }
+
+// Overlapping stretches count once.
+function covered(intervals: Interval[]): number {
+  let reached = 0;
+  let sum = 0;
+  for (const [start, end] of [...intervals].sort((a, b) => a[0] - b[0])) {
+    sum += Math.max(0, end - Math.max(start, reached));
+    reached = Math.max(reached, end);
+  }
+  return sum;
+}
+
+function night(data: Report): Night | undefined {
+  const start = Date.parse(data.from ?? '');
+  const total = span(data.from, data.to);
+  if (total === 0) return undefined;
+  const clipped = (from: number, to: number): Interval => [Math.max(0, from - start), Math.min(total, to - start)];
+  const restarts = data.crashes.map((value) => Date.parse(value.at));
+  const sleeps = data.waits.map((value) => {
+    const at = Date.parse(value.at);
+    // A process that died no longer sleeps, however long it had planned to.
+    return clipped(at, Math.min(at + value.ms, ...restarts.filter((restart) => restart > at)));
+  });
+  const downs = data.crashes.map((value) => clipped(Date.parse(value.at) - value.ms, Date.parse(value.at)));
+  const down = covered(downs);
+  const idle = covered([...sleeps, ...downs]);
+  return { total, worked: total - idle, slept: idle - down, down, sleeps, downs };
+}
+
+const happened = (ms: number) => Math.round(ms / 1000) > 0;
+
+function waitingFor(data: Report): string {
+  const limits = data.waits.filter((value) => value.reason === MODEL_LIMIT).length;
+  if (limits === 0) return 'waiting';
+  return limits === data.waits.length ? 'waiting for the model limit' : 'waiting for the model limit and other things';
+}
+
+function nightSentence(data: Report): string {
+  const time = night(data);
+  if (!time) return '';
+  const parts: string[] = [];
+  if (happened(time.worked)) parts.push(`worked ${duration(time.worked)}`);
+  if (happened(time.slept)) parts.push(`slept ${duration(time.slept)} ${waitingFor(data)}`);
+  if (happened(time.down)) parts.push(`was down ${duration(time.down)}`);
+  const sentence = parts.join(', ');
+  return sentence && `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
+}
+
+function crashLine(value: Report['crashes'][number], from: string | undefined): Line {
+  const sameDay = value.at.slice(0, 10) === from?.slice(0, 10);
+  const back = sameDay ? value.at.slice(11, 16) : when(value.at);
+  return [`Stopped during ${value.step}, down for ${duration(value.ms)}. Picked it up at ${back} UTC from that step.`];
 }
 
 function wentWrong(data: Report): Line[] {
   // Finding a break already caught is good news, unless the same break kept coming back.
   const dropped = data.dropped.filter((value) => value.reason !== 'already caught');
-  const waits = groupBy(data.waits, (value) => value.reason);
+  // The night's sentence already tells the sleep for the model limit, and that is no fault.
+  const told = happened(night(data)?.slept ?? 0);
+  const waits = groupBy(data.waits.filter((value) => !told || value.reason !== MODEL_LIMIT), (value) => value.reason);
   return [
-    ...groupBy(dropped, (value) => value.reason!).map(droppedLine),
+    ...groupBy(dropped, (value) => cause(value.reason!)).map(droppedLine),
     ...data.reopened.map(reopenedLine),
-    ...data.crashes.map((value) => [`Stopped unexpectedly during ${value.step}, down for ${duration(value.ms)}, back at ${when(value.at)} UTC.`]),
+    ...data.crashes.map((value) => crashLine(value, data.from)),
     ...waits.map((group) => [`Waited ${duration(total(group.map((value) => value.ms)))} in total, ${counted(group.length, 'time')}: ${sentenceEnd(cut(group[0]!.reason))}`]),
   ];
 }
@@ -471,9 +563,9 @@ function shrugged(data: Report): Line[] {
 
 function sections(data: Report): Section[] {
   return [
-    { title: 'What your tests notice now', empty: 'Nothing new: no pull request was merged, so the locks are as I found them.', lines: noticedLines(data) },
     { title: 'Needs you', empty: 'Nothing. Enjoy the coffee.', lines: needs(data) },
     { title: 'What went wrong', empty: 'Nothing went wrong.', lines: wentWrong(data) },
+    noticedSection(data),
     { title: 'Judged harmless', empty: 'Nothing was judged harmless.', lines: shrugged(data) },
   ];
 }
@@ -508,9 +600,12 @@ function markdownPart(part: Part): string {
   return `[${markdownText(part.label)}](<${part.link.replace(/[<>\s]/g, (char) => encodeURIComponent(char))}>)`;
 }
 
+const bullets = (lines: Line[]) => lines.map((line) => `- ${line.map(markdownPart).join('')}`).join('\n');
+const folded = (summary: string, content: string) => `<details>\n<summary>${summary}</summary>\n\n${content}\n\n</details>`;
+
 function markdownSection(section: Section): string {
-  const lines = section.lines.map((line) => `- ${line.map(markdownPart).join('')}`).join('\n');
-  return `## ${section.title}\n\n${lines || section.empty}`;
+  const open = `## ${section.title}\n\n${bullets(section.lines) || section.empty}`;
+  return section.more ? `${open}\n\n${folded(section.more.summary, bullets(section.more.lines))}` : open;
 }
 
 function markdownTable(data: Report): string[] {
@@ -518,12 +613,14 @@ function markdownTable(data: Report): string[] {
   const cell = (value: string) => (value.trim() === '' ? 'removed' : markdownCode(value).replaceAll('|', '\\|'));
   const body = rows(data).map(([line, fn, before, after]) => `| ${markdownText(line)} | ${markdownText(fn)} | ${cell(before)} | ${cell(after)} |`);
   const table = ['| line | function | before | after |', '| --- | --- | --- | --- |', ...body].join('\n');
-  return [`<details>\n<summary>${tableTitle(data)}</summary>\n\n${table}\n\n</details>`];
+  return [folded(tableTitle(data), table)];
 }
 
 export function renderMarkdown(data: Report): string {
+  const top = [GREETING, headline(data), markdownText(subtitle(data)), nightSentence(data)].filter(Boolean);
   const body = sections(data).map(markdownSection);
-  return `${[headline(data), markdownText(subtitle(data)), ...body, ...markdownTable(data)].join('\n\n')}\n`;
+  const end = data.tested > 0 ? [SIGN_OFF] : [];
+  return `${[...top, ...body, ...markdownTable(data), ...end].join('\n\n')}\n`;
 }
 
 const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -537,10 +634,13 @@ function htmlPart(part: Part): string {
   return isWeb(part.link) ? `<a href="${escapeHtml(part.link)}">${escapeHtml(part.label)}</a>` : escapeHtml(part.label);
 }
 
+const htmlItems = (lines: Line[]) => lines.map((line) => `<li>${line.map(htmlPart).join('')}</li>`).join('\n');
+
 function htmlSection(section: Section): string {
-  const items = section.lines.map((line) => `<li>${line.map(htmlPart).join('')}</li>`).join('\n');
+  const items = htmlItems(section.lines);
   const content = items ? `<ul>${items}</ul>` : `<p>${section.empty}</p>`;
-  return `<section><h2>${section.title}</h2>\n${content}</section>`;
+  const more = section.more ? `\n<details>\n<summary>${section.more.summary}</summary>\n<ul>${htmlItems(section.more.lines)}</ul>\n</details>` : '';
+  return `<section><h2>${section.title}</h2>\n${content}${more}</section>`;
 }
 
 const PIN_STEP = 5;
@@ -549,25 +649,79 @@ const MAX_PER_ROW = 70;
 // Short logs keep the same pin spacing instead of being blown up to the full width.
 const MIN_PER_ROW = 60;
 
-function pinShape(pin: Pin, x: number, base: number): string {
-  if (pin === 'missed') return `<circle class="missed" cx="${x}" cy="${base + 3}" r="1.6"/>`;
+function pinShape(pin: Pin, x: number, base: number, title: string): string {
+  const hover = `<title>${escapeHtml(oneLine(title))}</title>`;
+  if (pin === 'missed') return `<circle class="missed" cx="${x}" cy="${base + 3}" r="1.6">${hover}</circle>`;
   const height = pin === 'tonight' ? 17 : 7;
-  return `<line class="${pin}" x1="${x}" y1="${base}" x2="${x}" y2="${base - height}"/>`;
+  return `<line class="${pin}" x1="${x}" y1="${base}" x2="${x}" y2="${base - height}">${hover}</line>`;
 }
 
-function picture(pins: Pin[]): string {
+const PIN_WORDS: Record<Pin, string> = { before: 'noticed from the start', tonight: 'noticed since tonight', missed: 'still missed' };
+
+function plain(part: Part): string {
+  if (typeof part === 'string') return part;
+  return 'code' in part ? part.code : part.label;
+}
+
+function pinTitle(value: ReportBreak, pin: Pin, showFile: boolean): string {
+  if (value.file === '') return `break ${value.id}, ${PIN_WORDS[pin]}`;
+  const file = showFile ? `${value.file}, ` : '';
+  const where = `${file}line ${value.line}, ${plain(named(value.fn))}`;
+  return `${where}: ${changed(value).map(plain).join('')}, ${PIN_WORDS[pin]}`;
+}
+
+function picture({ pins, pinned }: Report): string {
   if (pins.length === 0) return '';
+  const showFile = new Set(pinned.map((value) => value.file)).size > 1;
   const count = (kind: Pin) => pins.filter((pin) => pin === kind).length;
   const legend = `Short pin: noticed from the start (${count('before')}). Tall brass pin: noticed since tonight (${count('tonight')}). Dot: still missed (${count('missed')}).`;
   const rowCount = Math.ceil(pins.length / MAX_PER_ROW);
   const perRow = Math.ceil(pins.length / rowCount);
-  const shapes = pins.map((pin, index) => pinShape(pin, (index % perRow) * PIN_STEP + 2.5, Math.floor(index / perRow) * ROW_HEIGHT + 18));
+  const shapes = pins.map((pin, index) => pinShape(pin, (index % perRow) * PIN_STEP + 2.5, Math.floor(index / perRow) * ROW_HEIGHT + 18, pinTitle(pinned[index]!, pin, showFile)));
   const size = `${Math.max(perRow, MIN_PER_ROW) * PIN_STEP} ${rowCount * ROW_HEIGHT}`;
   return `<figure>
 <svg viewBox="0 0 ${size}" role="img"><title>${counted(pins.length, 'break')} in source order. ${legend}</title>
 ${shapes.join('')}
 </svg>
 <figcaption>${legend}</figcaption>
+</figure>\n`;
+}
+
+const BAR_WIDTH = 350;
+const BAR_HEIGHT = 10;
+// Narrower than this, a stop of seconds would vanish in a night of hours.
+const MIN_GAP = 1;
+
+function barPart(kind: string, [start, end]: Interval, total: number, narrowest: number): string {
+  if (end <= start) return '';
+  const width = Math.max(narrowest, ((end - start) / total) * BAR_WIDTH);
+  const x = Math.min((start / total) * BAR_WIDTH, BAR_WIDTH - width);
+  return `<rect class="${kind}" x="${x.toFixed(2)}" y="0" width="${width.toFixed(2)}" height="${BAR_HEIGHT}"/>`;
+}
+
+function barCaption(data: Report, time: Night): string {
+  const parts: string[] = [];
+  if (happened(time.worked)) parts.push(`Brass: working (${duration(time.worked)}).`);
+  if (happened(time.slept)) parts.push(`Grey: asleep, ${waitingFor(data)} (${duration(time.slept)}).`);
+  if (happened(time.down)) parts.push(`Gap: the process was down (${duration(time.down)}).`);
+  return parts.join(' ');
+}
+
+function nightBar(data: Report): string {
+  const time = night(data);
+  if (!time) return '';
+  const caption = barCaption(data, time);
+  // The stops are drawn last, so that they cut through any sleep they interrupted.
+  const shapes = [
+    barPart('work', [0, time.total], time.total, 0),
+    ...time.sleeps.map((value) => barPart('sleep', value, time.total, 0)),
+    ...time.downs.map((value) => barPart('down', value, time.total, MIN_GAP)),
+  ];
+  return `<figure class="night">
+<svg viewBox="0 0 ${BAR_WIDTH} ${BAR_HEIGHT}" role="img"><title>${caption}</title>
+${shapes.join('')}
+</svg>
+<figcaption>${caption}</figcaption>
 </figure>\n`;
 }
 
@@ -604,7 +758,15 @@ line { stroke-width: 1.6; }
 .tonight { stroke: var(--brass); }
 .missed { fill: var(--ink); }
 figcaption { color: var(--quiet); font-size: .85rem; margin-top: .75rem; }
+.night { margin-top: 1.25rem; }
+.work { fill: var(--brass); }
+.sleep { fill: var(--quiet); }
+.down { fill: var(--paper); }
+.hello, footer { color: var(--quiet); font-size: .85rem; }
+footer { margin-top: 2.5rem; }
 details { margin-top: 2.5rem; }
+section details { margin-top: 0; padding-top: .6rem; border-top: 1px solid var(--rule); }
+section summary { margin-bottom: .6rem; }
 summary { cursor: pointer; color: var(--brass); }
 table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: .75rem; margin-top: .75rem; }
 th, td { text-align: left; vertical-align: top; padding: .25rem .4rem .25rem 0; border-top: 1px solid var(--rule); }
@@ -624,10 +786,11 @@ export function renderHtml(data: Report): string {
 </head>
 <body>
 <main>
+<p class="hello">${GREETING}</p>
 <h1>${escapeHtml(headline(data))}</h1>
 <p>${escapeHtml(subtitle(data))}</p>
-${picture(data.pins)}${sections(data).map(htmlSection).join('\n')}
-${htmlTable(data)}</main>
+${picture(data)}${nightBar(data)}${sections(data).map(htmlSection).join('\n')}
+${htmlTable(data)}${data.tested > 0 ? `<footer>${SIGN_OFF}</footer>\n` : ''}</main>
 </body>
 </html>
 `;

@@ -1,46 +1,10 @@
+Good morning.
+
 I broke your code 441 times. Your tests noticed 263. Now they notice 368.
 
 2026-12-22 07:10 to 19:56 UTC, 12 h 45 min. 36 pull requests merged, models cost $1.80. The longest stretch without a restart was 8 h 31 min.
 
-## What your tests notice now
-
-- [Parcels exceed their promised layer limit](<https://github.com/blamy11-z/hobbs/pull/1>): top level, catches 3 breaks
-- [A gift overflows the old 300-character cap](<https://github.com/blamy11-z/hobbs/pull/2>): top level, catches 3 breaks
-- [A paper loses its 80-stroke cap](<https://github.com/blamy11-z/hobbs/pull/3>): top level, catches 1 break
-- [Senders can make a 31st parcel](<https://github.com/blamy11-z/hobbs/pull/4>): top level, catches 2 breaks
-- [A sixth ink color gets accepted unexpectedly](<https://github.com/blamy11-z/hobbs/pull/5>): top level, catches 2 breaks
-- [Bad input stops getting a safe empty list](<https://github.com/blamy11-z/hobbs/pull/6>): `cleanPoints`, catches 2 breaks
-- [Points clamp at a shifted edge](<https://github.com/blamy11-z/hobbs/pull/7>): `cleanPoints`, catches 2 breaks
-- [Invalid coordinates silently become 1 instead of 0](<https://github.com/blamy11-z/hobbs/pull/8>): `cleanPoints`, catches 1 break
-- [Null input stops falling back to defaults](<https://github.com/blamy11-z/hobbs/pull/9>): `cleanPaper`, catches 3 breaks
-- [Stickers lose their exact saved placement](<https://github.com/blamy11-z/hobbs/pull/10>): `cleanPaper`, catches 3 breaks
-- [A sticker's rotation exceeds 180 degrees](<https://github.com/blamy11-z/hobbs/pull/11>): `cleanPaper`, catches 1 break
-- [Unset stroke colors shift to ink one](<https://github.com/blamy11-z/hobbs/pull/12>): `cleanPaper`, catches 1 break
-- [Zero-tone papers silently change appearance](<https://github.com/blamy11-z/hobbs/pull/13>): `cleanPaper`, catches 1 break
-- [Code expecting ten-character ids breaks](<https://github.com/blamy11-z/hobbs/pull/14>): `makeId`, catches 1 break
-- [Strangers see the gift and openKey](<https://github.com/blamy11-z/hobbs/pull/15>): `wrapView`, catches 1 break
-- [A parcel with no layers reads as opened](<https://github.com/blamy11-z/hobbs/pull/16>): `isOpened`, catches 2 breaks
-- [Unknown parcel ids stop getting a clean null](<https://github.com/blamy11-z/hobbs/pull/17>): `Hub.load`, catches 3 breaks
-- [Repeated loads return fresh, non-identical Parcel objects](<https://github.com/blamy11-z/hobbs/pull/18>): `Hub.load`, catches 3 breaks
-- [Id-loaded parcels lose their open-key index](<https://github.com/blamy11-z/hobbs/pull/19>): `Hub.load`, catches 1 break
-- [Saved edits stop reaching storage](<https://github.com/blamy11-z/hobbs/pull/20>): `Hub.touch`, catches 3 breaks
-- [Flushes stop clearing the dirty-parcel tracking](<https://github.com/blamy11-z/hobbs/pull/21>): `Hub.flush`, catches 2 breaks
-- [A failed save silently drops unsaved parcel changes](<https://github.com/blamy11-z/hobbs/pull/22>): `Hub.flush`, catches 3 breaks
-- [A sender's hourly slot reopens on time](<https://github.com/blamy11-z/hobbs/pull/23>): `Hub.create`, catches 2 breaks
-- [A parcel gets created with no sender](<https://github.com/blamy11-z/hobbs/pull/24>): `Hub.create`, catches 3 breaks
-- [Clients assume the old key length](<https://github.com/blamy11-z/hobbs/pull/25>): `Hub.create`, catches 3 breaks
-- [Clients handling 409 conflicts stop matching](<https://github.com/blamy11-z/hobbs/pull/26>): `Hub.canWrap`, catches 1 break
-- [Missing layers return 405 instead of 404](<https://github.com/blamy11-z/hobbs/pull/27>): `Hub.findLayer`, catches 1 break
-- [A layer's author name stops updating](<https://github.com/blamy11-z/hobbs/pull/28>): `Hub.updateLayer`, catches 2 breaks
-- [A layer's edits reach open viewers live](<https://github.com/blamy11-z/hobbs/pull/29>): `Hub.updateLayer`, catches 2 breaks
-- [Removing one layer wipes the others](<https://github.com/blamy11-z/hobbs/pull/30>): `Hub.removeLayer`, catches 2 breaks
-- [A removed layer disappears for live viewers](<https://github.com/blamy11-z/hobbs/pull/31>): `Hub.removeLayer`, catches 1 break
-- [A gift is overwritten mid-opening](<https://github.com/blamy11-z/hobbs/pull/32>): `Hub.setGift`, catches 2 breaks
-- [A sender receives its own broadcast message](<https://github.com/blamy11-z/hobbs/pull/33>): `Hub.broadcast`, catches 2 breaks
-- [A missing parcel silently gets no reply](<https://github.com/blamy11-z/hobbs/pull/34>): `Hub.onMessage`, catches 3 breaks
-- [A returning recipient loses their drawn tears](<https://github.com/blamy11-z/hobbs/pull/35>): `Hub.onMessage`, catches 3 breaks
-- [A stray reaction crashes the handler](<https://github.com/blamy11-z/hobbs/pull/36>): `Hub.onMessage`, catches 1 break
-- The new tests also caught 33 breaks on the side, without a pull request of their own.
+Worked 3 h 9 min, slept 9 h 21 min waiting for the model limit, was down 14 min 50 s.
 
 ## Needs you
 
@@ -52,13 +16,56 @@ I broke your code 441 times. Your tests noticed 263. Now they notice 368.
 
 ## What went wrong
 
-- Gave up on 1 case (`Hub.create`): the tests failed on the real code (run 2 of 3): sample/tear-here/tests/module.hobbs.test.ts \> tear and creation limits keeps exactly 30000 tear numbers on on...
-- Gave up on 1 case (`Hub.addLayer`): the tests failed on the real code (run 3 of 3): sample/tear-here/tests/module.hobbs.test.ts \> tear and creation limits keeps exactly 30000 tear numbers on on...
-- Gave up on 1 case (`Hub.send`): the tests failed on the real code (run 1 of 3): sample/tear-here/tests/module.hobbs.test.ts \> tear and creation limits keeps exactly 30000 tear numbers on on...
-- `cleanPoints` in sample/tear-here/shared/parcel.ts, line 105: `0` becoming `1`, was opened 19 times between 2026-12-22 11:06 and 2026-12-22 11:08 UTC.
-- Stopped unexpectedly during case 2ec11a2f at recheck, down for 14 min 35 s, back at 2026-12-22 11:23 UTC.
-- Stopped unexpectedly during case 225e9a64 at write, down for 15 s, back at 2026-12-22 11:24 UTC.
-- Waited 9 h 21 min in total, 3 times: model limit.
+- Gave up on 3 cases (`Hub.create`, `Hub.addLayer`, `Hub.send`): the tests failed on the real code: tear and creation limits keeps exactly 30000 tear numbers on one layer and drops the 30001st, so a layer cannot hold more...
+- I opened the same break 19 times in 2 min 15 s: `cleanPoints` in sample/tear-here/shared/parcel.ts, line 105: `0` becoming `1`.
+- Stopped during case 2ec11a2f at recheck, down for 14 min 35 s. Picked it up at 11:23 UTC from that step.
+- Stopped during case 225e9a64 at write, down for 15 s. Picked it up at 11:24 UTC from that step.
+
+## What your tests notice now
+
+- [Null input stops falling back to defaults](<https://github.com/blamy11-z/hobbs/pull/9>): `cleanPaper`, catches 3 breaks
+- [Unknown parcel ids stop getting a clean null](<https://github.com/blamy11-z/hobbs/pull/17>): `Hub.load`, catches 3 breaks
+- [Repeated loads return fresh, non-identical Parcel objects](<https://github.com/blamy11-z/hobbs/pull/18>): `Hub.load`, catches 3 breaks
+- [Saved edits stop reaching storage](<https://github.com/blamy11-z/hobbs/pull/20>): `Hub.touch`, catches 3 breaks
+- [A failed save silently drops unsaved parcel changes](<https://github.com/blamy11-z/hobbs/pull/22>): `Hub.flush`, catches 3 breaks
+- [A parcel gets created with no sender](<https://github.com/blamy11-z/hobbs/pull/24>): `Hub.create`, catches 3 breaks
+- The new tests also caught 33 breaks on the side, without a pull request of their own.
+
+<details>
+<summary>The other 30 new tests</summary>
+
+- [A missing parcel silently gets no reply](<https://github.com/blamy11-z/hobbs/pull/34>): `Hub.onMessage`, catches 3 breaks
+- [A returning recipient loses their drawn tears](<https://github.com/blamy11-z/hobbs/pull/35>): `Hub.onMessage`, catches 3 breaks
+- [Parcels exceed their promised layer limit](<https://github.com/blamy11-z/hobbs/pull/1>): top level, catches 3 breaks
+- [A gift overflows the old 300-character cap](<https://github.com/blamy11-z/hobbs/pull/2>): top level, catches 3 breaks
+- [Stickers lose their exact saved placement](<https://github.com/blamy11-z/hobbs/pull/10>): `cleanPaper`, catches 3 breaks
+- [Clients assume the old key length](<https://github.com/blamy11-z/hobbs/pull/25>): `Hub.create`, catches 3 breaks
+- [Bad input stops getting a safe empty list](<https://github.com/blamy11-z/hobbs/pull/6>): `cleanPoints`, catches 2 breaks
+- [Flushes stop clearing the dirty-parcel tracking](<https://github.com/blamy11-z/hobbs/pull/21>): `Hub.flush`, catches 2 breaks
+- [A layer's author name stops updating](<https://github.com/blamy11-z/hobbs/pull/28>): `Hub.updateLayer`, catches 2 breaks
+- [A sender receives its own broadcast message](<https://github.com/blamy11-z/hobbs/pull/33>): `Hub.broadcast`, catches 2 breaks
+- [A layer's edits reach open viewers live](<https://github.com/blamy11-z/hobbs/pull/29>): `Hub.updateLayer`, catches 2 breaks
+- [Removing one layer wipes the others](<https://github.com/blamy11-z/hobbs/pull/30>): `Hub.removeLayer`, catches 2 breaks
+- [A gift is overwritten mid-opening](<https://github.com/blamy11-z/hobbs/pull/32>): `Hub.setGift`, catches 2 breaks
+- [A parcel with no layers reads as opened](<https://github.com/blamy11-z/hobbs/pull/16>): `isOpened`, catches 2 breaks
+- [A sender's hourly slot reopens on time](<https://github.com/blamy11-z/hobbs/pull/23>): `Hub.create`, catches 2 breaks
+- [Senders can make a 31st parcel](<https://github.com/blamy11-z/hobbs/pull/4>): top level, catches 2 breaks
+- [A sixth ink color gets accepted unexpectedly](<https://github.com/blamy11-z/hobbs/pull/5>): top level, catches 2 breaks
+- [Points clamp at a shifted edge](<https://github.com/blamy11-z/hobbs/pull/7>): `cleanPoints`, catches 2 breaks
+- [A stray reaction crashes the handler](<https://github.com/blamy11-z/hobbs/pull/36>): `Hub.onMessage`, catches 1 break
+- [Id-loaded parcels lose their open-key index](<https://github.com/blamy11-z/hobbs/pull/19>): `Hub.load`, catches 1 break
+- [A removed layer disappears for live viewers](<https://github.com/blamy11-z/hobbs/pull/31>): `Hub.removeLayer`, catches 1 break
+- [Strangers see the gift and openKey](<https://github.com/blamy11-z/hobbs/pull/15>): `wrapView`, catches 1 break
+- [A paper loses its 80-stroke cap](<https://github.com/blamy11-z/hobbs/pull/3>): top level, catches 1 break
+- [Invalid coordinates silently become 1 instead of 0](<https://github.com/blamy11-z/hobbs/pull/8>): `cleanPoints`, catches 1 break
+- [A sticker's rotation exceeds 180 degrees](<https://github.com/blamy11-z/hobbs/pull/11>): `cleanPaper`, catches 1 break
+- [Unset stroke colors shift to ink one](<https://github.com/blamy11-z/hobbs/pull/12>): `cleanPaper`, catches 1 break
+- [Zero-tone papers silently change appearance](<https://github.com/blamy11-z/hobbs/pull/13>): `cleanPaper`, catches 1 break
+- [Code expecting ten-character ids breaks](<https://github.com/blamy11-z/hobbs/pull/14>): `makeId`, catches 1 break
+- [Clients handling 409 conflicts stop matching](<https://github.com/blamy11-z/hobbs/pull/26>): `Hub.canWrap`, catches 1 break
+- [Missing layers return 405 instead of 404](<https://github.com/blamy11-z/hobbs/pull/27>): `Hub.findLayer`, catches 1 break
+
+</details>
 
 ## Judged harmless
 
@@ -147,3 +154,5 @@ I broke your code 441 times. Your tests noticed 263. Now they notice 368.
 | 611 | handleApi | `500` | `501` |
 
 </details>
+
+Hobbs. I only add tests. Your code is as you left it.
