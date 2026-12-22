@@ -286,3 +286,63 @@ describe('tears after the opening is complete', () => {
     expect(late.got.find((m) => m.t === 'hi')).toMatchObject({ progress: 2, tears: [] });
   });
 });
+	
+describe('tear stroke groups', () => {
+  async function setup() {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const r = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(r.sock);
+    const [wConn, rConn] = [...hub.conns];
+    await hub.onMessage(wConn, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { hub, p, w, rConn };
+  }
+	
+  it('a tear with stroke group 0 stays in group 0 for the recipient and watchers, so strokes meant to be one group are not split off', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 0, pts: [10, 10, 50, 50] });
+    expect(p.opening.tears[0]).toEqual([{ s: 0, pts: [10, 10, 50, 50] }]);
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 0, pts: [10, 10, 50, 50] }]);
+  });
+	
+  it('a tear with a negative stroke group is pulled to group 0, so a bad value cannot open a new group that other strokes never join', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: -4, pts: [10, 10] });
+    expect(p.opening.tears[0]).toEqual([{ s: 0, pts: [10, 10] }]);
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 0, pts: [10, 10] }]);
+  });
+	
+  it('a tear with stroke group 1000000 keeps that group, so the highest valid group stays the one strokes join', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 1000000, pts: [10, 10] });
+    expect(p.opening.tears[0]).toEqual([{ s: 1000000, pts: [10, 10] }]);
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 1000000, pts: [10, 10] }]);
+  });
+	
+  it('a tear with a stroke group above 1000000 is pulled back to 1000000, so an oversized value cannot land in a group no client expects', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 5000000, pts: [10, 10] });
+    expect(p.opening.tears[0]).toEqual([{ s: 1000000, pts: [10, 10] }]);
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 1000000, pts: [10, 10] }]);
+  });
+	
+  it('a tear with no stroke group is filed under group 0, so a client that leaves it out does not put its strokes in another group', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, pts: [10, 10] });
+    expect(p.opening.tears[0]).toEqual([{ s: 0, pts: [10, 10] }]);
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 0, pts: [10, 10] }]);
+  });
+	
+  it('a tear with a non-numeric stroke group is filed under group 0, so garbage from a client does not move its strokes into another group', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 'blue', pts: [10, 10] });
+    expect(p.opening.tears[0]).toEqual([{ s: 0, pts: [10, 10] }]);
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 0, pts: [10, 10] }]);
+  });
+});
