@@ -509,3 +509,40 @@ describe('opening start time', () => {
     expect(p.opening.startedAt).toBe(2000);
   });
 });
+
+describe('finishing the opening', () => {
+  async function setup() {
+    let t = 1000;
+    const hub = new Hub(memStore(), () => t, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    hub.setGift(p, p.ownerKey, 'Tickets to Chicago');
+    const w = fakeSock();
+    const r = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(r.sock);
+    const [wConn, rConn] = [...hub.conns];
+    await hub.onMessage(wConn, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { hub, p, w, rConn, setTime: (v: number) => (t = v) };
+  }
+
+  it('records the moment the last layer opens, so the parcel knows it is finished and when', async () => {
+    const { hub, p, rConn, setTime } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    expect(p.opening.doneAt).toBeFalsy();
+    setTime(7000);
+    await hub.onMessage(rConn, { t: 'progress', n: 2 });
+    expect(p.opening.doneAt).toBe(7000);
+  });
+
+  it('sends the gift to watchers with the last layer, so people following along see the reveal the moment the final layer opens', async () => {
+    const { hub, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    expect(w.got.at(-1)?.gift).toBeUndefined();
+    await hub.onMessage(rConn, { t: 'progress', n: 2 });
+    expect(w.got.at(-1)).toEqual({ t: 'progress', n: 2, by: 'Anna', note: 'inside note', gift: 'Tickets to Chicago' });
+  });
+});
