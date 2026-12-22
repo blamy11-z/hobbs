@@ -40,4 +40,20 @@ describe('request body size', () => {
     expect(r.status).toBe(413);
     expect((await call(hub, 'GET', `/api/parcels/${id}`)).data.layers).toEqual([]);
   });
+
+  it('answers a layer that is not valid JSON with a 400 bad request, not an authentication error, so a sender whose note got garbled is told to try again rather than thinking they are logged out', async () => {
+    const hub = new Hub(null);
+    const { id } = (await call(hub, 'POST', '/api/parcels', { to: 'Mom', from: 'Anna' })).data;
+    const r = await postRaw(hub, id, '{"by":"Anna",');
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as any).error).toBe('Bad request.');
+    expect((await call(hub, 'GET', `/api/parcels/${id}`)).data.layers).toEqual([]);
+  });
+
+  it('answers a parcel request that is not valid JSON with a 400 bad request, so a sender whose parcel form was garbled is not told they are unauthorized', async () => {
+    const hub = new Hub(null);
+    const r = await handleApi(hub, new Request('http://x/api/parcels', { method: 'POST', body: '{"to":"Mom",' }), 'test');
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as any).error).toBe('Bad request.');
+  });
 });
