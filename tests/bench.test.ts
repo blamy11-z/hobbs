@@ -1,0 +1,102 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { openBench, runTests } from '../src/bench.ts';
+
+let root = '';
+
+const put = (dir: string, file: string, text: string) => {
+  mkdirSync(dirname(join(dir, file)), { recursive: true });
+  writeFileSync(join(dir, file), text);
+};
+const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+const read = (dir: string, file: string) => readFileSync(join(dir, file), 'utf8').replaceAll('\r\n', '\n');
+
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), 'hobbs-bench-'));
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'test');
+  put(root, '.gitignore', 'node_modules/\n.hobbs/\n');
+  put(root, 'src/add.ts', 'export const add = (a: number, b: number) => a + b;\n');
+  put(root, 'tests/add.test.ts', "import { expect, it } from 'vitest';\nimport { add } from '../src/add.ts';\nit('adds', () => expect(add(1, 2)).toBe(3));\n");
+  git('add', '.');
+  git('commit', '-qm', 'init');
+  symlinkSync(resolve('node_modules'), join(root, 'node_modules'), 'junction');
+});
+
+afterAll(() => {
+  rmSync(join(root, '.hobbs', 'worktrees', 'a', 'node_modules'), { force: true });
+  rmSync(join(root, 'node_modules'), { force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+describe('openBench', () => {
+  it('resets a bench a crash left dirty, without touching the real node_modules', async () => {
+    const first = await openBench(root, 'a', 'HEAD');
+    put(first.dir, 'src/add.ts', 'broken');
+    put(first.dir, 'tests/stray.test.ts', 'stray');
+    const lock = execFileSync('git', ['rev-parse', '--git-path', 'index.lock'], { cwd: first.dir, encoding: 'utf8' }).trim();
+    writeFileSync(resolve(first.dir, lock), '');
+
+    const again = await openBench(root, 'a', 'HEAD');
+
+    expect(again.dir).toBe(first.dir);
+    expect(read(again.dir, 'src/add.ts')).toContain('a + b');
+    expect(existsSync(join(again.dir, 'tests/stray.test.ts'))).toBe(false);
+    expect(existsSync(join(again.dir, 'node_modules/vitest/vitest.mjs'))).toBe(true);
+    expect(existsSync(resolve('node_modules/vitest/vitest.mjs'))).toBe(true);
+  });
+
+  it('recreates a bench whose git link is gone and leaves the main checkout alone', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    rmSync(join(bench.dir, '.git'));
+    put(root, 'local.txt', 'keep me');
+
+    await openBench(root, 'a', 'HEAD');
+
+    expect(existsSync(join(bench.dir, '.git'))).toBe(true);
+    expect(read(root, 'local.txt')).toBe('keep me');
+  });
+
+  it('refuses a name that would leave the worktrees folder', async () => {
+    await expect(openBench(root, '..', 'HEAD')).rejects.toThrow('Bad bench name');
+  });
+});
+
+describe('runTests', () => {
+  it('reports a passing run, then the failing test by file and name', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    expect(await runTests(bench, 'tests', 60_000)).toMatchObject({ ok: true, total: 1, failed: [], timedOut: false, crashed: false });
+
+    put(bench.dir, 'src/add.ts', 'export const add = (a: number, b: number) => a - b;\n');
+    expect(await runTests(bench, 'tests', 60_000)).toMatchObject({ ok: false, failed: ['tests/add.test.ts > adds'], crashed: false });
+  }, 120_000);
+
+  it('calls a file that does not load a crash', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    put(bench.dir, 'src/add.ts', 'export const add = (;\n');
+    expect(await runTests(bench, 'tests', 60_000)).toMatchObject({ ok: false, failed: [], crashed: true });
+  }, 120_000);
+
+  it('kills the whole process tree on timeout', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    const beat = join(root, 'beat.txt');
+    put(bench.dir, 'tests/hang.test.ts', [
+      "import { appendFileSync } from 'node:fs';",
+      "import { it } from 'vitest';",
+      `it('hangs', () => { for (;;) { appendFileSync(${JSON.stringify(beat)}, '.'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50); } });`,
+    ].join('\n'));
+
+    const run = await runTests(bench, 'tests', 8_000, ['tests/hang.test.ts']);
+
+    expect(run).toMatchObject({ ok: false, timedOut: true, crashed: false });
+    await new Promise((done) => setTimeout(done, 500));
+    const size = readFileSync(beat).length;
+    await new Promise((done) => setTimeout(done, 500));
+    expect(size).toBeGreaterThan(0);
+    expect(readFileSync(beat).length).toBe(size);
+  }, 60_000);
+});

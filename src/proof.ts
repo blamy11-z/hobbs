@@ -1,0 +1,221 @@
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+import ts from 'typescript';
+import { git, type Bench, type RunTests } from './bench.ts';
+import { applyBreak } from './breaks.ts';
+import type { Break, Case } from './types.ts';
+
+export interface Proof { ok: boolean; reasons: string[]; catches: string[] }
+
+const SUFFIX = '.hobbs.test.ts';
+const RUNNERS = new Set(['it', 'test', 'describe', 'suite']);
+const DISABLERS = new Set(['only', 'skip', 'todo', 'skipIf', 'runIf', 'fails']);
+const FILE_MODULES = new Set(['fs', 'node:fs', 'fs/promises', 'node:fs/promises']);
+
+function names(dir: string, ...args: string[]): string[] {
+  return git(dir, ...args).split('\0').filter(Boolean);
+}
+
+function changedFiles(bench: Bench): string[] {
+  const tracked = names(bench.dir, 'diff', '--name-only', '--no-renames', '-z', bench.base, '--');
+  const untracked = names(bench.dir, 'ls-files', '--others', '--exclude-standard', '-z');
+  // On POSIX the node_modules link is a file to git, so a `node_modules/` ignore rule misses it.
+  return [...new Set([...tracked, ...untracked])].filter((file) => file !== 'node_modules');
+}
+
+function parse(file: string, source: string): ts.SourceFile {
+  return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+}
+
+function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
+  visit(node);
+  ts.forEachChild(node, (child) => walk(child, visit));
+}
+
+function rootName(node: ts.Expression): string {
+  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) || ts.isCallExpression(node)) {
+    return rootName(node.expression);
+  }
+  return '';
+}
+
+function memberName(node: ts.Node): string {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) return node.argumentExpression.text;
+  return '';
+}
+
+function testTitles(file: string, source: string): string[] {
+  const titles: string[] = [];
+  walk(parse(file, source), (node) => {
+    if (!ts.isCallExpression(node) || !RUNNERS.has(rootName(node.expression))) return;
+    const [title] = node.arguments;
+    if (title && node.arguments.length > 1) titles.push(ts.isStringLiteralLike(title) ? title.text : title.getText());
+  });
+  return titles;
+}
+
+function lostTitles(before: string[], after: string[]): string[] {
+  const left = [...after];
+  return before.filter((title) => {
+    const at = left.indexOf(title);
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
+  });
+}
+
+function disabledBy(node: ts.Node, testContexts: Set<string>): string | undefined {
+  // `({ skip }) => skip()` disables a test without any member access.
+  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'skip' && testContexts.has('skip')) {
+    return '.skip';
+  }
+  const name = memberName(node);
+  if (DISABLERS.has(name)) {
+    const owner = rootName(node as ts.Expression);
+    if (RUNNERS.has(owner) || testContexts.has(owner)) return `.${name}`;
+  }
+  const isOption = ts.isPropertyAssignment(node) && DISABLERS.has(node.name.getText())
+    && ts.isCallExpression(node.parent.parent) && RUNNERS.has(rootName(node.parent.parent.expression));
+  return isOption ? `{ ${node.name.getText()} }` : undefined;
+}
+
+function moduleSpecifier(node: ts.Node): string | undefined {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+    return node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier) ? node.moduleSpecifier.text : undefined;
+  }
+  if (!ts.isCallExpression(node)) return undefined;
+  const loads = node.expression.kind === ts.SyntaxKind.ImportKeyword
+    || ['require', 'importActual', 'importMock'].includes(memberName(node.expression) || rootName(node.expression));
+  const [first] = node.arguments;
+  return loads && first && ts.isStringLiteralLike(first) ? first.text : undefined;
+}
+
+function importedNames(tree: ts.SourceFile): Set<string> {
+  const found = new Set<string>();
+  walk(tree, (node) => {
+    if (ts.isImportSpecifier(node) || ts.isNamespaceImport(node)) found.add(node.name.text);
+    if (ts.isImportClause(node) && node.name) found.add(node.name.text);
+  });
+  return found;
+}
+
+// Without types, "a function" is approximated as anything reached through an import.
+function stringifiesImport(node: ts.Node, imported: Set<string>): boolean {
+  if (!ts.isCallExpression(node) || node.arguments.length > 0 || memberName(node.expression) !== 'toString') return false;
+  const target = (node.expression as ts.PropertyAccessExpression).expression;
+  return !ts.isCallExpression(target) && imported.has(rootName(target));
+}
+
+function parameterNames(tree: ts.SourceFile): Set<string> {
+  const found = new Set<string>();
+  walk(tree, (node) => {
+    if (ts.isParameter(node)) walk(node.name, (part) => { if (ts.isIdentifier(part)) found.add(part.text); });
+  });
+  return found;
+}
+
+function codeProblems(file: string, source: string): string[] {
+  const tree = parse(file, source);
+  const imported = importedNames(tree);
+  const contexts = parameterNames(tree);
+  const problems = new Set<string>();
+  let expects = false;
+  walk(tree, (node) => {
+    const disabled = disabledBy(node, contexts);
+    if (disabled) problems.add(`${file} uses ${disabled}`);
+    const specifier = moduleSpecifier(node);
+    if (specifier && (FILE_MODULES.has(specifier) || specifier.includes('?raw'))) problems.add(`${file} reads source files through ${specifier}`);
+    if (stringifiesImport(node, imported)) problems.add(`${file} reads a function's source with .toString()`);
+    if (ts.isCallExpression(node) && rootName(node.expression) === 'expect') expects = true;
+  });
+  if (!expects) problems.add(`${file} has no expect`);
+  return [...problems];
+}
+
+function baseSource(bench: Bench, file: string): string | undefined {
+  try {
+    return git(bench.dir, 'show', `${bench.base}:${file}`);
+  } catch {
+    return undefined;
+  }
+}
+
+function fileProblems(bench: Bench, testDir: string, file: string): string[] {
+  const prefix = testDir === '.' || testDir === '' ? '' : `${testDir}/`;
+  if (!file.startsWith(prefix) || !file.endsWith(SUFFIX)) return [`${file} may not be changed, only ${prefix}*${SUFFIX}`];
+  const path = join(bench.dir, file);
+  const current = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+  const before = baseSource(bench, file);
+  const lost = before === undefined ? [] : lostTitles(testTitles(file, before), testTitles(file, current ?? ''));
+  const problems = lost.map((title) => `${file} lost the existing test "${title}"`);
+  return current === undefined ? problems : [...problems, ...codeProblems(file, current)];
+}
+
+function diffProblems(bench: Bench, testDir: string): string[] {
+  const changed = changedFiles(bench);
+  if (changed.length === 0) return ['no test was added'];
+  return changed.flatMap((file) => fileProblems(bench, testDir, file));
+}
+
+function hobbsTests(dir: string, testDir: string): string[] {
+  return readdirSync(join(dir, testDir), { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith(SUFFIX))
+    .map((file) => join(testDir, file).replaceAll('\\', '/'));
+}
+
+// Kept beside the worktree, not in it, so it never shows up in the diff.
+function restoreFile(bench: Bench): string {
+  return `${bench.dir}.restore.json`;
+}
+
+function restore(bench: Bench): void {
+  const saved = restoreFile(bench);
+  if (!existsSync(saved)) return;
+  const { file, source } = JSON.parse(readFileSync(saved, 'utf8')) as { file: string; source: string };
+  writeFileSync(join(bench.dir, file), source);
+  rmSync(saved);
+}
+
+async function catchesBreak(bench: Bench, testDir: string, b: Break, runTests: RunTests, timeoutMs: number): Promise<boolean> {
+  const path = resolve(bench.dir, b.file);
+  if (!path.startsWith(resolve(bench.dir) + sep)) throw new Error(`Break ${b.id} points outside the bench`);
+  const source = readFileSync(path, 'utf8');
+  const broken = applyBreak(source, b);
+  writeFileSync(restoreFile(bench), JSON.stringify({ file: b.file, source }));
+  try {
+    writeFileSync(path, broken);
+    const run = await runTests(bench, testDir, timeoutMs, hobbsTests(bench.dir, testDir));
+    return run.failed.some((name) => name.split(' > ')[0]?.endsWith(SUFFIX));
+  } finally {
+    restore(bench);
+  }
+}
+
+async function unstable(bench: Bench, testDir: string, runTests: RunTests, timeoutMs: number): Promise<string | undefined> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const run = await runTests(bench, testDir, timeoutMs);
+    if (run.ok) continue;
+    let why = run.failed.join('; ') || 'no failing test was named';
+    if (run.timedOut) why = 'timed out';
+    return `the tests failed on the real code (run ${attempt} of 3): ${why}`;
+  }
+  return undefined;
+}
+
+export async function prove(bench: Bench, c: Case, runTests: RunTests, timeoutMs = 120_000): Promise<Proof> {
+  // A crash mid-proof can leave a break behind; take it out before judging the diff.
+  restore(bench);
+  const problems = diffProblems(bench, c.testDir);
+  if (problems.length > 0) return { ok: false, reasons: problems, catches: [] };
+  const flaky = await unstable(bench, c.testDir, runTests, timeoutMs);
+  if (flaky) return { ok: false, reasons: [flaky], catches: [] };
+
+  const catches: string[] = [];
+  const reasons: string[] = [];
+  for (const b of c.breaks) {
+    if (await catchesBreak(bench, c.testDir, b, runTests, timeoutMs)) catches.push(b.id);
+    else reasons.push(`still missed: ${b.id} at ${b.file}:${b.line} (${b.op}: "${b.before}" to "${b.after}")`);
+  }
+  return { ok: catches.length > 0, reasons, catches };
+}
