@@ -171,3 +171,51 @@ describe('ribbon limit', () => {
     expect(cleanPaper({ ribbon: 9 }).ribbon).toBe(4);
   });
 });
+
+describe('ink and reaction limits', () => {
+  const memStore = (): Store => {
+    const m = new Map<string, unknown>();
+    return { get: async (k) => structuredClone(m.get(k) ?? null), set: async (k, v) => void m.set(k, structuredClone(v)) };
+  };
+  const fakeSock = () => {
+    const got: any[] = [];
+    return { got, sock: { send: (s: string) => got.push(JSON.parse(s)), close() {} } };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  async function openedWithTwoViewers() {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const r = fakeSock();
+    const wc = hub.connect(w.sock);
+    const rc = hub.connect(r.sock);
+    await hub.onMessage([...hub.conns][0], { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage([...hub.conns][1], { t: 'hello', open: p.openKey });
+    rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: [10, 10] }));
+    await tick();
+    rc.onMessage(JSON.stringify({ t: 'progress', n: 1 }));
+    rc.onMessage(JSON.stringify({ t: 'progress', n: 2 }));
+    await tick();
+    return { wc, r };
+  }
+
+  it('keeps a stroke in ink 4, the last ink the paper offers, so a drawing in the fifth color keeps that color', () => {
+    expect(cleanPaper({ strokes: [{ c: 4, pts: [1, 2] }] }).strokes[0].c).toBe(4);
+  });
+
+  it('turns a stroke in ink 5 or higher into ink 4, so a paper never stores an ink color it does not offer', () => {
+    expect(cleanPaper({ strokes: [{ c: 5, pts: [1, 2] }] }).strokes[0].c).toBe(4);
+    expect(cleanPaper({ strokes: [{ c: 9, pts: [1, 2] }] }).strokes[0].c).toBe(4);
+  });
+
+  it('turns a reaction of index 4 into index 3 before the room hears it, so no viewer is sent a reaction the paper does not show', async () => {
+    const { wc, r } = await openedWithTwoViewers();
+    wc.onMessage(JSON.stringify({ t: 'react', e: 4 }));
+    await tick();
+    expect(r.got.at(-1)).toEqual({ t: 'react', e: 3, by: 'Leo' });
+  });
+});
