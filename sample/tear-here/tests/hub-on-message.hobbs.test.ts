@@ -470,3 +470,42 @@ describe('progress through the layers', () => {
     expect(w.got.filter((m) => m.t === 'progress').map((m) => m.n)).toEqual([1]);
   });
 });
+
+describe('opening start time', () => {
+  async function setup() {
+    let t = 1000;
+    const hub = new Hub(memStore(), () => t, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const r = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(r.sock);
+    const [wConn, rConn] = [...hub.conns];
+    await hub.onMessage(wConn, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { hub, p, w, rConn, setTime: (v: number) => (t = v) };
+  }
+
+  it('a first layer opened by a tap with no tear still marks the opening as started at that moment, so a late joiner is told it has begun', async () => {
+    const { hub, p, rConn, setTime } = await setup();
+    setTime(5000);
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    expect(p.opening.startedAt).toBe(5000);
+    const late = fakeSock();
+    hub.connect(late.sock);
+    await hub.onMessage([...hub.conns][2], { t: 'hello', open: p.openKey });
+    expect(late.got.find((m) => m.t === 'hi')).toMatchObject({ progress: 1, started: true });
+  });
+
+  it('the start time is kept from the first tear, so a later tap does not move the recorded start of the opening forward', async () => {
+    const { hub, p, rConn, setTime } = await setup();
+    setTime(2000);
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 1, pts: [10, 10] });
+    setTime(5000);
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    expect(p.opening.startedAt).toBe(2000);
+  });
+});
