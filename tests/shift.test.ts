@@ -55,7 +55,8 @@ describe('startShift', () => {
   }, 60_000);
 
   it('drops a case that fails and ends the shift all the same', async () => {
-    world.writes.push({ ok: false, text: 'crashed', sessionId: 's', costUsd: 0, ms: 1 });
+    // Tirion gets three tries before the case is given up.
+    for (let i = 0; i < 3; i++) world.writes.push({ ok: false, text: 'crashed', sessionId: 's', costUsd: 0, ms: 1 });
 
     const { events } = await run();
 

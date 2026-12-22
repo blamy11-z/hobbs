@@ -18,6 +18,8 @@ export const CONFIG: Config = {
 
 export const answered = (text: string): TirionResult => ({ ok: true, text, sessionId: 's', costUsd: 0, ms: 1 });
 
+export const failed = (text: string): TirionResult => ({ ok: false, text, sessionId: 's', costUsd: 0, ms: 1 });
+
 export interface World {
   root: string;
   outside: Outside;

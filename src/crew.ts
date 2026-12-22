@@ -8,6 +8,7 @@ import {
 } from '@future-agi/omega-core';
 import type { AgentWorkflowCheckpoint, AgentWorkflowStreamEvent } from '@future-agi/omega-core';
 import ts from 'typescript';
+import { authorEnv } from './author.ts';
 import { git, gitWith, openBench, ownsGitLink, type Bench, type RunTests } from './bench.ts';
 import { applyBreak, listBreaks } from './breaks.ts';
 import type { PullRequest } from './github.ts';
@@ -76,11 +77,15 @@ export interface CaseState {
 
 export class Unreachable extends Error {}
 
+// Tirion gave no usable work: it would not start, the network or the provider was down. Not the case's fault.
+export class TirionFailed extends Error {}
+export class WriterFailed extends TirionFailed {}
+
 const MINUTE = 60_000;
 export const OUTSIDE_WAIT_MS = 5 * MINUTE;
 const UNKNOWN_RESET_MS = 15 * MINUTE;
 const WRITER_MS = 20 * MINUTE;
-const AUTHOR = { name: 'hobbs-crew', email: 'hobbs-crew@users.noreply.github.com' };
+const TIRION_TRIES = 3;
 const NETWORK = /ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|fetch failed|could not resolve|unable to access|error connecting|connection (?:refused|reset|timed out)|timed out|unreachable|network|HTTP 5\d\d|rate limit|could not read from remote/i;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -212,7 +217,8 @@ export function writerPrompt(input: PromptInput): string {
       '- No snapshot tests.',
       '- Each test name says what a person would lose if it broke.',
       '- No comments about mutation testing.',
-      '- Run the tests before you finish.',
+      `- Run your tests before you finish, with exactly this command (npx may be blocked): \`node node_modules/vitest/vitest.mjs run --dir ${c.testDir} ${testFile}\``,
+      `- The whole folder must stay green: \`node node_modules/vitest/vitest.mjs run --dir ${c.testDir}\``,
     ].join('\n'),
     input.sonarRules.length > 0 ? `SonarQube turned earlier pull requests red for these. Do not repeat them:\n${input.sonarRules.map((rule) => `- ${rule}`).join('\n')}` : '',
     input.reasons.length > 0 ? `Your last attempt was rejected:\n${input.reasons.map((reason) => `- ${reason}`).join('\n')}` : '',
@@ -225,12 +231,17 @@ function sonarRules(crew: Crew): string[] {
   return [...new Set(red.flatMap((event) => (event.issues as Issue[]).map((issue) => `${issue.rule}: ${issue.message}`)))];
 }
 
+// A comma, an article or a conjunction at the end leaves a title in the middle of a thought.
+const DANGLING = /(?:,| (?:a|an|the|and|or|but|nor|so|yet|if|when|while|because|unless|until|although|though|whether|than|as))+$/i;
+
 export function pullRequestTitle(loses: string, fn: string): string {
   const phrase = loses.replace(/\s+/g, ' ').trim().replace(/^notice when /i, '').replace(/\.$/, '') || `${fn} stops working`;
   const title = `Notice when ${phrase}`;
   if (title.length <= 70) return title;
-  const cut = title.slice(0, 71);
-  return cut.slice(0, cut.lastIndexOf(' ')).trimEnd();
+  const clause = [...title.matchAll(/,(?= )| (?:and|or)(?= )/gi)].findLast((found) => found.index <= 70);
+  const cut = clause ? title.slice(0, clause.index).replace(DANGLING, '') : '';
+  if (cut.length > 'Notice when '.length) return cut;
+  return title.slice(0, title.lastIndexOf(' ', 70)).replace(DANGLING, '');
 }
 
 const cell = (text: string) => `\`${text.replace(/\s+/g, ' ').replaceAll('`', "'").replaceAll('|', '\\|') || ' '}\``;
@@ -245,13 +256,18 @@ export function pullRequestBody(c: Case, catches: string[]): string {
   ].join('\n\n');
 }
 
-export function parseVerdict(answer: string, breaks: Break[]): { judgments: { id: string; real: boolean; missing: string }[]; loses: string } {
-  let data: { breaks?: unknown; loses?: unknown } = {};
+// The JSON object inside an answer that may have words around it.
+function answerJson(answer: string): { breaks?: unknown; loses?: unknown } | undefined {
   try {
-    data = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)) as typeof data;
+    return JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)) as { breaks?: unknown; loses?: unknown };
   } catch {
-    // An unreadable answer dismisses nothing: the proof still decides what counts.
+    return undefined;
   }
+}
+
+export function parseVerdict(answer: string, breaks: Break[]): { judgments: { id: string; real: boolean; missing: string }[]; loses: string } {
+  // An unreadable answer dismisses nothing: the proof still decides what counts.
+  const data = answerJson(answer) ?? {};
   const list = (Array.isArray(data.breaks) ? data.breaks : []) as { id?: unknown; real?: unknown; missing?: unknown }[];
   const judgments = breaks.map((b) => {
     const found = list.find((item) => item?.id === b.id);
@@ -271,13 +287,14 @@ function inspectorPrompt(crew: Crew, state: CaseState): string {
     breaks,
     'For each change decide whether it alters behavior a caller could observe, and describe the missing behavior in plain words.',
     'Answer with JSON only: {"breaks":[{"id":"...","real":true,"missing":"..."}],"loses":"what a person would lose, completing the sentence: Notice when ..."}',
+    'Write "loses" in at most 9 words, with no lists: name one thing.',
   ].join('\n\n');
 }
 
 function judge(crew: Crew, state: CaseState, answer: string): { go: boolean } {
   const { judgments, loses } = parseVerdict(answer, state.case.breaks);
   const harmless = judgments.filter((item) => !item.real).map((item) => item.id);
-  logOnce(crew, 'case.judged', state, { judgments, harmless });
+  logOnce(crew, 'case.judged', state, { judgments, harmless, loses });
   state.case.breaks = state.case.breaks.filter((b) => !harmless.includes(b.id));
   state.loses = loses;
   state.missing = judgments.filter((item) => item.real).map((item) => item.missing).join('\n');
@@ -298,20 +315,22 @@ export function removeBench(root: string, dir: string): void {
   }
 }
 
-// One commit by the crew on top of the base, whatever the Writer did with git.
-function commitAll(crew: Crew, bench: Bench, title: string): string {
+// Stages everything in the worktree and names what is there.
+function stageAll(crew: Crew, bench: Bench): string {
   // A rewritten .git file could make git run programs of the Writer's choosing.
   if (!ownsGitLink(crew.root, bench.dir)) throw new Error('the Writer changed .git');
-  git(bench.dir, 'reset', '--soft', bench.base);
   git(bench.dir, 'add', '-A');
   git(bench.dir, 'reset', '-q', '--', 'node_modules');
+  return git(bench.dir, 'write-tree').trim();
+}
+
+// One commit by the crew on top of the base, whatever the Writer did with git.
+function commitAll(crew: Crew, bench: Bench, title: string): string {
+  stageAll(crew, bench);
+  git(bench.dir, 'reset', '--soft', bench.base);
   if (git(bench.dir, 'diff', '--cached', '--name-only').trim() === '') return bench.base;
   const date = `@${Math.floor(crew.outside.clock() / 1000)} +0000`;
-  const env = {
-    GIT_AUTHOR_NAME: AUTHOR.name, GIT_AUTHOR_EMAIL: AUTHOR.email, GIT_AUTHOR_DATE: date,
-    GIT_COMMITTER_NAME: AUTHOR.name, GIT_COMMITTER_EMAIL: AUTHOR.email, GIT_COMMITTER_DATE: date,
-  };
-  gitWith(env, bench.dir, '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', title);
+  gitWith(authorEnv(date), bench.dir, '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', title);
   return git(bench.dir, 'rev-parse', 'HEAD').trim();
 }
 
@@ -335,6 +354,16 @@ function carryOver(crew: Crew, state: CaseState, bench: Bench): void {
 }
 
 const branchOf = (state: CaseState) => `hobbs/${state.case.id}`;
+const titleOf = (state: CaseState) => pullRequestTitle(state.loses, state.case.fn);
+
+// A Tirion that cannot even be run answers like one that failed.
+async function askTirion(crew: Crew, options: TirionOptions): Promise<TirionResult> {
+  try {
+    return await crew.outside.runTirion(options);
+  } catch (error) {
+    return { ok: false, text: message(error), sessionId: '', costUsd: 0, ms: 0 };
+  }
+}
 
 async function write(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
   state.writes += 1;
@@ -355,15 +384,18 @@ async function write(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
     const left = crew.deadline() - crew.outside.clock();
     const { writerModels } = crew.config;
     const model = writerModels[Math.min(state.attempt, writerModels.length) - 1]!;
-    const result = await crew.outside.runTirion({
+    // Taken after carryOver: the last attempt's test is not this Writer's work.
+    const before = stageAll(crew, bench);
+    const result = await askTirion(crew, {
       cwd: bench.dir, prompt, model, access: 'auto', sessionsFile: sessionsFile(crew),
       timeoutMs: Math.max(5 * MINUTE, Math.min(WRITER_MS, left)),
     });
     if (result.limit) throw new TirionLimitError(result.limit.resetsAt);
-    if (!result.ok) throw new Error(`the Writer failed: ${result.text.slice(0, 300)}`);
-    state.head = commitAll(crew, bench, pullRequestTitle(state.loses, c.fn));
+    // What Tirion says about itself decides nothing: whatever it wrote goes to the proof.
+    if (!result.ok && stageAll(crew, bench) === before) throw new WriterFailed(`the Writer failed: ${result.text.slice(0, 300)}`);
+    state.head = commitAll(crew, bench, titleOf(state));
     git(crew.root, 'update-ref', `refs/heads/${branchOf(state)}`, state.head);
-    logOnce(crew, 'case.written', state, { model, sessionId: result.sessionId, costUsd: result.costUsd, ms: result.ms });
+    logOnce(crew, 'case.written', state, { model, complete: result.ok, sessionId: result.sessionId, costUsd: result.costUsd, ms: result.ms });
     return { ok: true };
   } finally {
     removeBench(crew.root, bench.dir);
@@ -382,14 +414,14 @@ async function proveStep(crew: Crew, state: CaseState): Promise<{ ok: boolean }>
 
 async function openPullRequest(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
   const { github } = crew.outside;
-  const title = pullRequestTitle(state.loses, state.case.fn);
+  const title = titleOf(state);
   await outsideCall(() => github.pushBranch(branchOf(state)));
   const body = pullRequestBody(state.case, state.results.prove!.catches);
   const pr = await outsideCall(() => github.ensurePullRequest(branchOf(state), title, body));
   // An earlier attempt's description would show an outdated table.
   if (pr.existed && pr.state === 'OPEN') await outsideCall(() => github.updatePullRequest(pr.number, title, body));
   state.pr = pr;
-  logOnce(crew, 'case.pr', state, { number: state.pr.number, url: state.pr.url });
+  logOnce(crew, 'case.pr', state, { number: state.pr.number, url: state.pr.url, title });
   return { ok: true };
 }
 
@@ -410,7 +442,7 @@ async function gate(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
 async function merge(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
   await outsideCall(() => crew.outside.github.mergePullRequest(state.pr!.number));
   state.results.merge = { merged: true };
-  logOnce(crew, 'case.merged', state, { url: state.pr!.url });
+  logOnce(crew, 'case.merged', state, { url: state.pr!.url, title: titleOf(state) });
   return { ok: true };
 }
 
@@ -468,7 +500,7 @@ function workflowFor(crew: Crew, state: CaseState, spec: Parameters<typeof agent
 
 const HIDDEN = new Set(['input', 'judge', 'final']);
 
-async function runAttempt(crew: Crew, state: CaseState, progress: () => void): Promise<void> {
+async function runAttempt(crew: Crew, state: CaseState, progress: () => void, succeeded: () => void): Promise<void> {
   // Every step is saved; only the bookkeeping after the last one can still be owed.
   if (state.checkpoint && state.checkpoint.nextNodeIds.length === 0) return;
   let failure: unknown;
@@ -477,9 +509,13 @@ async function runAttempt(crew: Crew, state: CaseState, progress: () => void): P
     cwd: crew.root,
     timeoutMs: 5 * MINUTE,
     run: async (options) => {
-      const result = await crew.outside.runTirion({ ...options, sessionsFile: sessionsFile(crew) });
+      const result = await askTirion(crew, { ...options, sessionsFile: sessionsFile(crew) });
       if (result.limit) keep(new TirionLimitError(result.limit.resetsAt));
-      else if (!result.ok) keep(new Error(`the Inspector failed: ${result.text.slice(0, 300)}`));
+      else if (!result.ok) {
+        // An error report is JSON too, so only an answer that lists breaks counts.
+        if (Array.isArray(answerJson(result.text)?.breaks)) return { ...result, ok: true };
+        keep(new TirionFailed(`the Inspector failed: ${result.text.slice(0, 300)}`));
+      }
       return result;
     },
   });
@@ -504,7 +540,9 @@ async function runAttempt(crew: Crew, state: CaseState, progress: () => void): P
       state.checkpoint = checkpoint;
       save(crew, state);
       for (const node of checkpoint.completedNodeIds) {
-        if (!before.has(node) && !HIDDEN.has(node)) crew.onStep?.(`${state.case.id} ${state.attempt} ${node}`, 'done');
+        if (before.has(node) || HIDDEN.has(node)) continue;
+        succeeded();
+        crew.onStep?.(`${state.case.id} ${state.attempt} ${node}`, 'done');
       }
       progress();
     },
@@ -553,16 +591,16 @@ async function recheck(crew: Crew, state: CaseState): Promise<string | undefined
   return undefined;
 }
 
-async function advance(crew: Crew, state: CaseState, progress: () => void): Promise<CaseResult> {
+async function advance(crew: Crew, state: CaseState, progress: () => void, succeeded: () => void): Promise<CaseResult> {
   if (!state.checked) {
     const reason = await recheck(crew, state);
     if (reason) return drop(crew, state, reason);
   }
   for (;;) {
-    await runAttempt(crew, state, progress);
+    await runAttempt(crew, state, progress, succeeded);
     const { judge: judged, merge: merged } = state.results;
     if (merged) {
-      logOnce(crew, 'case.merged', state, { url: state.pr!.url });
+      logOnce(crew, 'case.merged', state, { url: state.pr!.url, title: titleOf(state) });
       return 'merged';
     }
     if (judged && !judged.go) return drop(crew, state, 'every break was judged harmless');
@@ -591,9 +629,11 @@ export async function runCase(crew: Crew, c: Case): Promise<CaseResult> {
   save(crew, state);
   let unreachable = 0;
   const progress = () => { unreachable = 0; };
+  let tirionFailures = 0;
+  const succeeded = () => { tirionFailures = 0; };
   for (;;) {
     try {
-      return await advance(crew, state, progress);
+      return await advance(crew, state, progress, succeeded);
     } catch (error) {
       if (error instanceof TirionLimitError) {
         if (!(await waitForReset(crew, state, error))) return 'open';
@@ -601,6 +641,12 @@ export async function runCase(crew: Crew, c: Case): Promise<CaseResult> {
         unreachable += 1;
         const data = { caseId: state.case.id, error: message(error).slice(0, 200) };
         if (unreachable >= 2 && !(await pause(crew, OUTSIDE_WAIT_MS, 'GitHub or SonarQube unreachable', data))) return 'open';
+      } else if (error instanceof TirionFailed) {
+        tirionFailures += 1;
+        // Bounded, so that one bad case can never block the whole shift.
+        if (tirionFailures >= TIRION_TRIES) return drop(crew, state, message(error));
+        const data = { caseId: state.case.id, error: message(error).slice(0, 200) };
+        if (!(await pause(crew, OUTSIDE_WAIT_MS, 'Tirion failed', data))) return 'open';
       } else {
         return drop(crew, state, message(error));
       }

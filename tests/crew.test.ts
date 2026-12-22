@@ -6,7 +6,7 @@ import { listBreaks } from '../src/breaks.ts';
 import { functionSource, pullRequestTitle, runCase, testFileFor, type Crew } from '../src/crew.ts';
 import { openLog } from '../src/log.ts';
 import type { Case } from '../src/types.ts';
-import { CONFIG, FILE, SOURCE, WRITTEN, makeWorld, type World } from './world.ts';
+import { CONFIG, FILE, SOURCE, WRITTEN, failed, makeWorld, type World } from './world.ts';
 
 let world: World;
 let crew: Crew;
@@ -39,6 +39,7 @@ describe('runCase', () => {
     expect(prompt).toContain('2|   return age >= 18;');
     expect(prompt).toContain('tests/vote.test.ts');
     expect(prompt).toContain('The only file you may create or edit is tests/can-vote.hobbs.test.ts');
+    expect(prompt).toContain('node node_modules/vitest/vitest.mjs run --dir tests tests/can-vote.hobbs.test.ts');
     expect(world.pulls[0]).toMatchObject({ branch: 'hobbs/3f2a', title: 'Notice when an 18 year old cannot vote' });
     expect(world.pulls[0]?.body).toContain('| 2 | `>=` | `>` | yes |');
     expect(world.pulls[0]?.body).toContain('SonarQube decides');
@@ -119,6 +120,82 @@ describe('runCase', () => {
     expect(world.sleeps).toEqual([15 * 60_000]);
   }, 60_000);
 
+  // The stand-in does its usual work and then says that it did not finish.
+  const reportFailure = () => {
+    const { runTirion } = world.outside;
+    world.outside.runTirion = async (options) => {
+      const result = await runTirion(options);
+      return options.model === CONFIG.inspectorModel ? result : { ...result, ok: false, text: 'npx is blocked' };
+    };
+  };
+
+  it('merges a good test file although the Writer reports failure', async () => {
+    reportFailure();
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    const title = 'Notice when an 18 year old cannot vote';
+    expect(crew.log.events).toMatchObject([
+      { kind: 'case.judged', loses: 'an 18 year old cannot vote' },
+      { kind: 'case.written', complete: false },
+      { kind: 'case.proved', ok: true },
+      { kind: 'case.pr', title },
+      { kind: 'case.gate' },
+      { kind: 'case.merged', title },
+    ]);
+    expect(world.sleeps).toEqual([]);
+  }, 60_000);
+
+  it('drops a case after three failures that wrote nothing, and runs the next case', async () => {
+    world.writes.push(failed('network is down'), failed('network is down'), failed('network is down'));
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(world.writer).toHaveLength(3);
+    expect(world.inspector).toHaveLength(1);
+    expect(world.sleeps).toEqual([5 * 60_000, 5 * 60_000]);
+    expect(crew.log.events.find((event) => event.kind === 'wait')).toMatchObject({ reason: 'Tirion failed', caseId: c.id });
+    expect(crew.log.events.at(-1)).toMatchObject({ kind: 'case.dropped', reason: 'the Writer failed: network is down' });
+    expect(await runCase(crew, { ...c, id: '9b1c' })).toBe('merged');
+  }, 60_000);
+
+  it('does not take the test of the last attempt for work of a Writer that failed', async () => {
+    world.gates.push({ status: 'ERROR', url: 'u', issues: [] });
+    const { runTirion } = world.outside;
+    world.outside.runTirion = async (options) => {
+      // Every Writer after the first fails without touching the folder.
+      if (options.model === 'strong-writer') return failed('provider outage');
+      return runTirion(options);
+    };
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(world.sleeps).toEqual([5 * 60_000, 5 * 60_000]);
+    expect(crew.log.events.at(-1)).toMatchObject({ reason: 'the Writer failed: provider outage' });
+  }, 60_000);
+
+  it('uses the JSON answer of an Inspector that reports failure', async () => {
+    world.inspection = JSON.stringify({ breaks: c.breaks.map((b) => ({ id: b.id, real: false })) });
+    const { runTirion } = world.outside;
+    world.outside.runTirion = async (options) => ({ ...await runTirion(options), ok: false });
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(crew.log.events.at(-1)?.reason).toContain('harmless');
+    expect(world.sleeps).toEqual([]);
+  }, 60_000);
+
+  it('waits and asks again when the Inspector fails with an error report', async () => {
+    const { runTirion } = world.outside;
+    let calls = 0;
+    world.outside.runTirion = async (options) => (++calls === 1 ? failed('{"message":"overloaded"}') : runTirion(options));
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(world.sleeps).toEqual([5 * 60_000]);
+    expect(world.inspector).toHaveLength(1);
+  }, 60_000);
+
   it('waits 5 minutes after two outside errors in a row and does not write again', async () => {
     world.gates.push(new Error('fetch failed'), new Error('fetch failed'));
 
@@ -158,6 +235,16 @@ describe('names and texts', () => {
   it('keeps a title within 70 characters and whole words', () => {
     const title = pullRequestTitle('Notice when a person who wrapped a layer can no longer change the note they wrote on it.', 'f');
     expect(title).toBe('Notice when a person who wrapped a layer can no longer change the note');
+  });
+
+  it('cuts a long title at the last comma, "or" or "and" before the limit', () => {
+    const title = pullRequestTitle('a saved paper containing a null sticker, or a null placement, no longer opens', 'f');
+    expect(title).toBe('Notice when a saved paper containing a null sticker');
+  });
+
+  it('never ends a title right after an article or a conjunction', () => {
+    const title = pullRequestTitle('a person who wrapped a layer can no longer change the background', 'f');
+    expect(title).toBe('Notice when a person who wrapped a layer can no longer change');
   });
 
   it('shows the method that holds a break, not the whole class', () => {
