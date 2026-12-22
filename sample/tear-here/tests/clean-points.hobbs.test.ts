@@ -75,3 +75,18 @@ describe('stroke coordinates at the paper edges', () => {
     expect(cleanPaper({ strokes: [{ c: 0, pts: [-50, 1050, 1049, -49] }] }).strokes).toEqual([{ c: 0, pts: [-50, 1050, 1049, -49] }]);
   });
 });
+
+describe('stroke coordinates that are not numbers', () => {
+  it('stores a missing, text or NaN coordinate as 0, so a bad point lands on the same spot every time and never shifts a stroke to 1', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: ['abc', undefined, NaN, 'x'] }] }).strokes).toEqual([{ c: 0, pts: [0, 0, 0, 0] }]);
+  });
+  it('keeps a valid coordinate beside a bad one, so one junk value does not erase the good point next to it', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: [500, 'abc', 700, undefined] }] }).strokes).toEqual([{ c: 0, pts: [500, 0, 700, 0] }]);
+  });
+  it('treats an infinite coordinate as junk and sets it to 0, so it is not pulled to the 1050 edge', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: [Infinity, -Infinity] }] }).strokes).toEqual([{ c: 0, pts: [0, 0] }]);
+  });
+  it('reads a numeric text coordinate as its number, so a point sent as "120" lands at 120 and not at 0', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: ['120', '340'] }] }).strokes).toEqual([{ c: 0, pts: [120, 340] }]);
+  });
+});
