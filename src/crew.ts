@@ -232,16 +232,23 @@ function sonarRules(crew: Crew): string[] {
 }
 
 // A comma, an article or a conjunction at the end leaves a title in the middle of a thought.
-const DANGLING = /(?:,| (?:a|an|the|and|or|but|nor|so|yet|if|when|while|because|unless|until|although|though|whether|than|as))+$/i;
+const DANGLING = /(?:,| (?:a|an|the|and|or|but|nor|so|yet|if|when|while|because|unless|until|although|though|whether|than|as))$/i;
+
+// One ending at a time: a repeated group before $ backtracks from every position.
+function trimDangling(title: string): string {
+  let kept = title;
+  while (DANGLING.test(kept)) kept = kept.replace(DANGLING, '');
+  return kept;
+}
 
 export function pullRequestTitle(loses: string, fn: string): string {
   const phrase = loses.replace(/\s+/g, ' ').trim().replace(/^notice when /i, '').replace(/\.$/, '') || `${fn} stops working`;
   const title = `Notice when ${phrase}`;
   if (title.length <= 70) return title;
   const clause = [...title.matchAll(/,(?= )| (?:and|or)(?= )/gi)].findLast((found) => found.index <= 70);
-  const cut = clause ? title.slice(0, clause.index).replace(DANGLING, '') : '';
+  const cut = clause ? trimDangling(title.slice(0, clause.index)) : '';
   if (cut.length > 'Notice when '.length) return cut;
-  return title.slice(0, title.lastIndexOf(' ', 70)).replace(DANGLING, '');
+  return trimDangling(title.slice(0, title.lastIndexOf(' ', 70)));
 }
 
 const cell = (text: string) => `\`${text.replace(/\s+/g, ' ').replaceAll('`', "'").replaceAll('|', '\\|') || ' '}\``;
