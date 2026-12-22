@@ -26,14 +26,14 @@ node src/cli.ts plug-test
 ```
 
 This is the pull-the-plug test. It runs a tiny shift in a temporary folder, kills the process in the middle of a
-case, twice, starts it again, and prints which steps ran once and which ran twice. The Writer and the quality gate
-in this command are stand-ins, and it says so. Everything else is the code that runs at night.
+case, twice, starts it again, and prints which steps ran once and which ran twice. The Writer, the Inspector,
+GitHub and the SonarQube gate are stand-ins here, and it says so. Git, the test runs and the kills are real.
 
 ## The crew
 
 | Who | What they do | Decided by |
 |---|---|---|
-| **Breaker** | Lists every possible break in a file, applies one at a time in its own git worktree, runs the tests | code |
+| **Breaker** | Lists every break its ten rules know in a file, applies one at a time in its own git worktree, runs the tests | code |
 | **Inspector** | An Omega agent that thinks through Tirion. Is this miss a real gap, or does the change not alter anything a caller could see? What would a person lose? | model |
 | **Writer** | Tirion, started by Omega's `SubagentSupervisor` in a fresh worktree. Writes the missing test | model |
 | **Gatekeeper** | Proves the test, opens the pull request, waits for SonarQube, merges it or sends the findings back to the Writer | code |
@@ -43,8 +43,8 @@ Models propose. Code decides. What the Writer says about its own work is logged 
 
 ## One case, from break to merge
 
-A case is up to three unnoticed breaks in the same function. It is one Omega workflow, saved to disk after every
-step:
+A case is up to three unnoticed breaks in the same function. Each attempt at it is one Omega workflow, saved to
+disk after every step:
 
 `inspect` → `write` → `prove` → `open_pr` → `gate` → `merge`
 
@@ -63,11 +63,12 @@ step:
 | The process is killed | Start the same command again. It finds the unfinished run, logs how long it was down and which step was in flight, and repeats only that step |
 | The model's usage limit is reached | Logs a `wait` with the reset time, sleeps until then, repeats the step |
 | Tirion fails without writing anything | Waits 5 minutes and tries again. After three failures in a row it drops that case and moves on |
-| GitHub or SonarQube is down | Waits and retries. Pushing, opening and merging are safe to repeat |
+| GitHub or SonarQube is down | Waits and retries. Pushing, opening and merging are safe to repeat. If SonarQube does not answer for 10 minutes three times, the case is dropped |
 | The Writer breaks the rules | The proof refuses the change and the Writer gets the reason |
 | The computer wants to sleep | Hobbs keeps it awake while the shift runs |
 
 Tests a model wrote run without your tokens: the test process gets a short list of system variables and nothing else.
+That is not a sandbox, so run Hobbs on a machine where you would run your own tests.
 
 ## Run it on your own repository
 
