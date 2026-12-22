@@ -38,3 +38,15 @@ describe('sticker placement from untrusted input', () => {
     expect(cleanPaper({ stickers: [{ k: 'star', x: -5, y: 1200, r: 0 }] }).stickers).toEqual([{ k: 'star', x: 0, y: 1000, r: 0 }]);
   });
 });
+
+describe('sticker turning limits from untrusted input', () => {
+  it('stops a sticker spun 181 degrees clockwise from being saved at 181, so no sticker lands at an angle the editor cannot show', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star', x: 1, y: 1, r: 181 }] }).stickers.map((s) => s.r)).toEqual([180]);
+  });
+  it('stops a sticker spun 181 degrees counter-clockwise from being saved at -181, so a crooked sticker cannot break the card on open', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star', x: 1, y: 1, r: -181 }] }).stickers.map((s) => s.r)).toEqual([-180]);
+  });
+  it('stops a sticker spun far past a full turn from keeping its extra spin, so a tampered card cannot send a sticker spinning off the paper', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star', x: 1, y: 1, r: 720 }, { k: 'star', x: 1, y: 1, r: -720 }] }).stickers.map((s) => s.r)).toEqual([180, -180]);
+  });
+});
