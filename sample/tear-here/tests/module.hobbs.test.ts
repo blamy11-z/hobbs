@@ -38,6 +38,20 @@ describe('wrapper limits', () => {
   });
 });
 
+describe('stroke limits', () => {
+  it('keeps all 80 strokes of a paper, so a drawing at the limit is not cut short', () => {
+    const strokes = Array.from({ length: 80 }, (_, i) => ({ c: 0, pts: [i, 1] }));
+    expect(cleanPaper({ strokes }).strokes).toHaveLength(80);
+  });
+
+  it('drops the 81st stroke and keeps the first 80 in order, so a crowded paper never holds more strokes than its limit', () => {
+    const strokes = Array.from({ length: 81 }, (_, i) => ({ c: 0, pts: [i, 1] }));
+    const kept = cleanPaper({ strokes }).strokes;
+    expect(kept).toHaveLength(80);
+    expect(kept[79].pts).toEqual([79, 1]);
+  });
+});
+
 describe('gift, thanks and sticker limits', () => {
   const memStore = (): Store => {
     const m = new Map<string, unknown>();
