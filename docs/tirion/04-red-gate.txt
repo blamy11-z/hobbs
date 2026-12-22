@@ -1,0 +1,7 @@
+SonarQube turned the quality gate of this repository red. Fix these three findings without changing behavior, and add a test for each regular expression that would hang or misread on a bad input. Edit only src/github.ts, src/log.ts, tests/github.test.ts and tests/log.test.ts. Another session is working on other files. Do not run git commands.
+
+- typescript:S5850 src/github.ts line 47: Group parts of the regex together to make the intended operator precedence explicit.
+- typescript:S8786 src/log.ts line 12: Simplify this regular expression to reduce its runtime, as it has super-linear performance due to backtracking.
+- typescript:S8786 src/log.ts line 13: same rule.
+
+For log.ts prefer removing the backtracking for real (for example, find the parentheses first and test their content separately) over moving the expression somewhere the rule cannot see. Run "npx vitest run tests/log.test.ts tests/github.test.ts" and "npx tsc --noEmit" (ignore errors in files that are not yours) before you finish.

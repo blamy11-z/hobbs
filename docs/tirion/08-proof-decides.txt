@@ -1,0 +1,17 @@
+A real trial run found a bug that would have thrown away a whole night. The Writer (Tirion) wrote a good test file, five of five tests passing, but its own report was not "completed", because `npx` is blocked by the PowerShell execution policy in its shell. src/crew.ts write() turned that into an Error and runCase dropped the case on its first attempt. The principle of this project is "models propose, code decides", so what Tirion says about itself must not decide anything. Fix it.
+
+Edit only src/crew.ts, src/tirion.ts, src/types.ts and tests/crew.test.ts, tests/tirion.test.ts, tests/world.ts. Another session is editing src/report.ts and tests/report.test.ts at the same time: leave those alone. Do not run git commands in this repository.
+
+1. src/crew.ts write(): a usage limit still throws TirionLimitError. In every other case look at what is in the worktree. If the Writer changed anything, commit it and go on to the proof, whether or not the result was ok. If it was not ok and nothing was changed, throw a new exported error class WriterFailed carrying the first 300 characters of the result text. If it was ok but nothing was changed, keep today's behavior (the proof answers "no test was added" and the next attempt gets that reason).
+2. The Inspector: when the result is not ok and not a limit, but the text contains a parseable JSON answer, use it. Otherwise raise the same kind of failure as in 1.
+3. runCase(): such a failure (Tirion would not start, the network was down, the provider had an outage) is not the case's fault. Wait 5 minutes with pause() (reason "Tirion failed", with caseId and the first 200 characters of the error) and repeat the step from its checkpoint. After 3 such failures in a row for one case, drop the case with the reason, so that one bad case can never block the whole shift. Any step that succeeds resets the count.
+4. writerPrompt(): replace the rule "Run the tests before you finish." by an exact command that works on every platform without npx: `node node_modules/vitest/vitest.mjs run --dir <testDir> <testFile>`, and say that npx may be blocked. Also say that the whole folder must stay green: `node node_modules/vitest/vitest.mjs run --dir <testDir>`.
+5. Event log: case.written also records `complete: boolean` (what Tirion said about itself), and case.pr and case.merged record `title`, the pull request title.
+6. case.judged also records `loses`.
+
+Tests to add: a Writer that reports failure but left a good test file gets its case merged; a Writer that fails three times without writing anything has its case dropped after two waits, and the next case still runs; a usage limit is still a wait.
+
+Finish only when these pass. Use these commands and not npx:
+node node_modules/typescript/bin/tsc --noEmit
+node node_modules/vitest/vitest.mjs run tests/crew.test.ts tests/tirion.test.ts
+node src/cli.ts plug-test

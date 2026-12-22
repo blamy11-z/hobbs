@@ -1,0 +1,5 @@
+SonarQube Cloud found two open issues on main, both in src/report.ts, lines 446 and 448: "Simplify this regular expression to reduce its runtime, as it has super-linear performance due to backtracking."
+
+Fix both without changing what the functions return: prefer plain string code or a regular expression that cannot backtrack. Look at the rest of the code you added to src/report.ts for the same mistake. Add one unit test in tests/report.test.ts that runs the function on a reason of 200,000 characters made to trigger the old backtracking, and expects it to finish in well under a second.
+
+Edit only src/report.ts and tests/report.test.ts. Do not run git commands that change this repository and do not touch runs/. Finish only when `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vitest/vitest.mjs run tests/report.test.ts` pass, and when rendering runs/2026-12-22T07-10-11-319Z/events.jsonl to a temporary folder gives exactly the report.md that is in that run folder now.

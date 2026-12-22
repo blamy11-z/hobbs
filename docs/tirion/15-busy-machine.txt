@@ -1,0 +1,13 @@
+A busy machine can make a break look caught. In the second night, while other programs used the processor, three breaks that no test can notice were logged as "caught", because an unrelated test ran into vitest's own limit of 5 seconds. The comparison with the first night showed it.
+
+Edit only src/bench.ts, src/crew.ts, README.md (one row, see 3) and the tests in tests/. Do not run git commands that change this repository, and do not touch runs/ or any folder outside this repository.
+
+1. runTests in src/bench.ts reads vitest's JSON report. Each failed assertion has failureMessages. Add `onlyTimeouts: boolean` to TestRun: true when at least one test failed and every failed test failed because it timed out (vitest writes "Test timed out in 5000ms" or "Hook timed out in ..."), false otherwise, also when a file did not load.
+2. tryBreak in src/crew.ts returns "caught" as soon as any test failed. When onlyTimeouts is true, run the tests a second time with the same break still applied. If the second run is green the verdict is "missed", otherwise "caught". A break that really makes a test wait forever fails twice and stays caught. Never more than one extra run, and none for a normal failure. The source file must still be put back afterwards in every case.
+3. README.md, the table under "When something goes wrong at 3 AM": add one row after "The process is killed": "The machine is busy and a test times out" | "Runs the tests again before it believes the failure".
+
+Check whether the proof (src/proof.ts) also needs this when it decides that a new test fails on the break. If a timeout alone could pass as proof there, use the same second run, and say in your answer what you found.
+
+Add unit tests for all of it. No network and no model calls in tests. Keep functions short (cognitive complexity 15 or less, no nested ternaries, no regular expression that can backtrack), comments say why, no new dependencies, erasable TypeScript only.
+
+Finish only when `node node_modules/typescript/bin/tsc --noEmit` passes and these pass, run one or two files at a time: tests/bench.test.ts, tests/crew.test.ts, tests/proof.test.ts, tests/shift.test.ts, tests/plug.test.ts.

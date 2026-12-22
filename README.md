@@ -11,6 +11,13 @@ Hobbs never edits your production code. It can only add tests.
 
 ## What it did in one night
 
+| | December 22, 2026, times in UTC |
+|---|---|
+| **Found** | 441 breaks in one real file. The tests it shipped with noticed 263 and stayed green for the other 178 |
+| **Added** | [36 pull requests](https://github.com/blamy11-z/hobbs/pulls?q=is%3Apr+merged%3A%3C2026-12-22T20%3A00%3A00Z) with nothing but tests, each merged after a green SonarQube gate. Now 368 breaks are noticed. Before that night every test would have stayed green if [a 13th layer were accepted](https://github.com/blamy11-z/hobbs/pull/1), [strangers saw the gift](https://github.com/blamy11-z/hobbs/pull/15) or [a failed save dropped changes](https://github.com/blamy11-z/hobbs/pull/22) |
+| **Killed, then carried on** | The process was killed at 11:24:18, while Tirion was writing a test, and started again 14 seconds later. It repeated that one step and nothing before it. The test was merged at 11:26:38 as [pull request 9](https://github.com/blamy11-z/hobbs/pull/9) |
+| **Alone** | 8 hours and 31 minutes without a hand on it, from 11:24 to 19:56. It worked for two and a half of them and slept six, because the model's usage limit ran out twice. It woke up by itself |
+
 <a href="https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html"><picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/first-night-dark.svg">
 <img src="docs/first-night-light.svg" alt="441 pins, one for each break: 263 short, 105 tall and brass, 73 dots. Under them the night as a bar: work, waits and two stops." width="760">
@@ -19,13 +26,6 @@ Hobbs never edits your production code. It can only add tests.
 One pin is one break. Short: the tests noticed it from the start. Brass: they notice it since that night. Dot: still
 missed. The bar below is the night: brass is work, grey is waiting for the model's usage limit, a gap is where the
 process was dead.
-
-| | December 22, 2026, times in UTC |
-|---|---|
-| **Found** | 441 breaks in one real file. The tests it shipped with noticed 263 and stayed green for the other 178 |
-| **Added** | [36 pull requests](https://github.com/blamy11-z/hobbs/pulls?q=is%3Apr+is%3Amerged) with nothing but tests, each merged after a green SonarQube gate. Now 368 breaks are noticed. Before that night every test would have stayed green if [a 13th layer were accepted](https://github.com/blamy11-z/hobbs/pull/1), [strangers saw the gift](https://github.com/blamy11-z/hobbs/pull/15) or [a failed save dropped changes](https://github.com/blamy11-z/hobbs/pull/22) |
-| **Killed, then carried on** | The process was killed at 11:24:18, while Tirion was writing a test, and started again 14 seconds later. It repeated that one step and nothing before it. The test was merged at 11:26:38 as [pull request 9](https://github.com/blamy11-z/hobbs/pull/9) |
-| **Alone** | 8 hours and 31 minutes without a hand on it, from 11:24 to 19:56 |
 
 **[Open the morning report](https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html)** ·
 [the log](runs/2026-12-22T07-10-11-319Z/night-shift.log) · [check it in five minutes](JUDGES.md) ·
@@ -147,8 +147,9 @@ same thing for people, `report.html` is what waits in the morning.
 
 ## AI tools used
 
-- **Tirion** wrote the code in `src/` and `tests/`, session by session, from written tasks. It is also the crew's
-  Writer and the model behind the Inspector.
+- **Tirion** wrote the code in `src/` and `tests/`, session by session, from written tasks. It also fixed all ten issues
+  SonarQube found in that code. [Every task, session and commit](docs/tirion/README.md) is in the repository. It is also
+  the crew's Writer and the model behind the Inspector.
 - **Claude Code** was used for planning, reviewing Tirion's work, a few small edits, this README and the demo video.
 
 ## License

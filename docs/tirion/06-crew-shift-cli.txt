@@ -1,0 +1,23 @@
+Read docs/plan.md first and follow its hard rules and contracts exactly. The modules breaks, bench, log, github, sonar, tirion, proof and report already exist with tests: read them and use them as they are. You may fix a real bug in them, but keep their exports. Do not run git commands in this repository, do not commit, do not push, do not open pull requests, do not call SonarQube. Tests use fakes only.
+
+Your files: src/crew.ts, src/shift.ts, src/awake.ts, src/config.ts, src/cli.ts, and tests/crew.test.ts, tests/shift.test.ts, tests/plug.test.ts.
+
+The Omega package is @future-agi/omega-core. A readable copy of its docs and examples is at <a clone of future-agi/omega> (examples/cookbook/39-crash-safe-workflow/index.mjs shows checkpoint and resume; docs/public-docs/orchestration has the workflow docs). There the package is called @omega/core.
+
+What matters most, in this order:
+
+1. The pull-the-plug test. Kill the process at ANY moment (SIGKILL, during a test run, during a Tirion run, between opening a pull request and logging it, during a merge) and `hobbs shift` started again must carry on from the last saved step, without redoing finished steps. Checkpoints go to `runs/<run>/checkpoints/<caseId>.json`, written to a temporary file and renamed. `shift.resumed` says how long it was down and which case and step was in flight. Print each step to the console as one short readable line, so that a person watching sees "picked up case 3f2a at prove".
+
+2. The case workflow on Omega: one workflow run per attempt, steps inspect (only on attempt 1), write, prove, open_pr, gate, merge, as Omega workflow steps run by AgentWorkflowRunner. The Inspector is an Omega agent whose model is tirionModel(config.inspectorModel). The Writer is Tirion through runTirion. When prove fails or the gate is red, the next attempt starts at write with the reasons in the prompt. Everything outside (runTirion, runTests, github, sonar, clock, sleep) is passed in, so tests can fake it.
+
+3. The Writer prompt. It gets: the target file path, the function's full source with line numbers, the breaks in the form `line 104: "&&" becomes "||"`, the Inspector's plain description of the missing behavior, the path of the existing test file to learn the style from, and the only file it may create or edit: `<testDir>/<function in kebab-case>.hobbs.test.ts` (append to it if it exists). Rules for it: test behavior through exported functions, no reading of source files, no .only or .skip, no snapshot tests, test names say what a person would lose if it broke, no comments about mutation testing, run the tests before finishing. Add the SonarQube rules that turned earlier pull requests red in this run (from the event log), so the crew does not repeat a mistake.
+
+4. The shift order from the plan: sweep before, cases, sweep after, then watch for new commits on the base branch until the end time (check every 5 minutes; if a target changed, sweep it again and open cases for new misses). Run cases one at a time. Do not start a case with less than 10 minutes left; always leave time for the "after" sweep (measure how long the "before" sweep took). Harmless breaks are never opened again. Before each case, bring the worktrees to the newest base branch, and test the case's breaks again first: an earlier test may already catch them (then log case.dropped with reason "already caught" and no model call).
+
+5. Pull request title: `Notice when <what a person would lose>` in at most 70 characters, body: the breaks as a small table (line, was, became, now caught), how it was proved, and that SonarQube decides. Branch `hobbs/<caseId>`. Commits in the worktree are authored as `hobbs-crew <hobbs-crew@users.noreply.github.com>` with UTC dates.
+
+6. A usage limit from Tirion: log `wait` with reason "model limit" and the reset time, sleep, then repeat the same step. If the reset time is unknown, wait 15 minutes. Any other failure of one case must not stop the shift: log case.dropped with the reason and go on. Two errors of the outside world in a row (GitHub or SonarQube unreachable): wait 5 minutes and try again, never exit.
+
+7. `src/cli.ts` as in the plan. `hobbs shift` writes report.md and report.html into the run folder when it ends, and `hobbs report` rebuilds them at any time. `hobbs plug-test` as described in the plan, finishing in under a minute, with a non-zero exit code if a finished step ran twice.
+
+Finish only when `npx tsc --noEmit` and `npx vitest run --dir tests` pass and `node src/cli.ts plug-test` works. Then give a short summary, including anything in the plan you could not do.

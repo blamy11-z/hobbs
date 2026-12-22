@@ -1,0 +1,17 @@
+The first long shift got stuck. After a merged test had also covered other missed breaks, nextCase() in src/shift.ts opened a case for a break that was already caught, recheck() in src/crew.ts dropped it as "already caught", and because nothing in the event log said that the break is caught now, nextCase() opened the same break again, every 7 seconds, 14 times in a row until it was stopped by hand. Fix it, and make sure no such loop can happen again.
+
+Edit src/crew.ts, src/shift.ts, src/cli.ts, src/report.ts, src/types.ts, README.md (only its command table) and their tests. Do not run git commands in this repository.
+
+1. recheck() appends a break.tested event for every break it tries: the fields the sweep writes, sweep "after", round "recheck:<caseId>", the verdict and ms. nextCase() already uses the newest verdict of each break, so a caught break is no longer open. The final sweep must still test every break in its own round. A repeated recheck after a crash must not write the same round twice for the same break.
+2. A second line of defense in nextCase(): a break that has been in two cases already dropped as "already caught" is never opened again, whatever the verdicts say. A log written before this fix, such as .hobbs/rep/events.jsonl with its many drops of the same break, must continue correctly: the next case it opens has to be a different break.
+3. `hobbs shift --extend N`: when an unfinished run is picked up, it now ends N hours from now instead of at its original end. Log it in shift.resumed as `endsAt`, and let every later restart without --extend use the newest endsAt in the log. Without an unfinished run, --extend N behaves like --hours N. Both options together are an error. Add it to the usage line and to the README's command table.
+4. src/report.ts: a case dropped as "already caught" is not something that went wrong. Leave those out of "What went wrong", and add one line at the end of "What your tests notice now": how many breaks the new tests caught on the side, without a pull request of their own (breaks whose newest verdict is caught, that were missed in the first sweep and are in no merged case's catches). But when the same break was opened more than twice, say so in "What went wrong": which break, how often, between which times.
+5. The line under the headline says how long the longest stretch without a restart was, when there was at least one shift.resumed event.
+
+Tests: the loop itself, using a shift whose first merged test also catches the break of a second function's case; the old log; --extend; the two report changes.
+
+Finish only when these pass. Use these commands and not npx:
+node node_modules/typescript/bin/tsc --noEmit
+node node_modules/vitest/vitest.mjs run --dir tests shift report
+node node_modules/vitest/vitest.mjs run --dir tests crew
+node src/cli.ts plug-test

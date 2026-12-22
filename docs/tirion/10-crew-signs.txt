@@ -1,0 +1,23 @@
+Change how Hobbs merges a pull request. Today mergePullRequest() in src/github.ts calls `gh pr merge --squash`, and GitHub then signs the merge commit with the name and email address of the account's owner. The work was done by the crew, and a person's email must not end up in a public history. Merge with git instead, signed by the crew.
+
+Edit only src/github.ts, src/cli.ts, tests/github.test.ts and a new file src/author.ts. Two other sessions are editing src/crew.ts, src/tirion.ts and src/report.ts at the same time: leave those alone. Do not run git commands in this repository, except in temporary repositories that your tests create.
+
+1. src/author.ts exports AUTHOR = { name: 'hobbs-crew', email: 'hobbs-crew@users.noreply.github.com' } and authorEnv(date: string), the six GIT_AUTHOR_* and GIT_COMMITTER_* variables for one commit. src/crew.ts has its own copy for now; it will be switched over later.
+2. mergePullRequest(number, options):
+   - view the pull request. If it is MERGED already, only delete the branch as today.
+   - fetch the base branch and the pull request's branch from origin.
+   - if the base is an ancestor of the pull request's head, push the head commit to the base branch (a fast-forward, never forced).
+   - otherwise create a merge commit without a working tree (`git merge-tree --write-tree`, then `git commit-tree` with two parents and authorEnv), titled "Merge #<number>: <pull request title>", and push that. If merge-tree reports a conflict, throw an Error that says "conflicts with <base>".
+   - if the push is rejected because the base moved in the meantime, fetch and try again, at most 3 times.
+   - GitHub marks the pull request as merged by itself once its head commit is reachable from the base branch. Poll `gh pr view` until it says MERGED, for at most 60 seconds, with an injectable sleep, and only then delete the remote branch: deleting it earlier would close the pull request as unmerged. If it is still not MERGED after that, leave the branch in place and return normally, because the commit is on the base branch.
+   - every step may be repeated after a crash without merging twice.
+3. The merge commit's time zone is +0000.
+4. All git and gh calls keep going through the hardened runner this file already uses.
+
+Tests: use the fake runner this test file already has for the gh calls, and one test with real temporary git repositories (a bare origin and a clone) that proves: the fast-forward case, the moved-base case, the conflict case, that no author or committer other than hobbs-crew appears in the merge commit, and that a second call changes nothing.
+
+Keep functions short (SonarQube cognitive complexity 15 or less), no nested ternaries, no unused code.
+
+Finish only when these pass. Use these commands and not npx:
+node node_modules/typescript/bin/tsc --noEmit
+node node_modules/vitest/vitest.mjs run tests/github.test.ts
