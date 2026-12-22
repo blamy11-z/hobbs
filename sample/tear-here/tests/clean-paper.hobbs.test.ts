@@ -68,3 +68,27 @@ describe('stroke ink from untrusted input', () => {
     expect(cleanPaper({ strokes: [{ c: 1, pts: [1, 2, 3, 4] }] }).strokes).toEqual([{ c: 1, pts: [1, 2, 3, 4] }]);
   });
 });
+
+describe('tone and ribbon from untrusted input', () => {
+  it('keeps a card with an explicit first tone on the first tone, so a card saved in the plain tone does not change its look when it opens', () => {
+    expect(cleanPaper({ tone: 0 }).tone).toBe(0);
+  });
+  it('gives a card with no tone sent the first tone, so a card that lost its tone opens with the same look it was saved with', () => {
+    expect(cleanPaper({ pattern: 'dots' }).tone).toBe(0);
+  });
+  it('gives a card with a non-number tone the first tone, so a garbled tone does not shift the card to a different look', () => {
+    expect(cleanPaper({ tone: 'loud' }).tone).toBe(0);
+  });
+  it('keeps an explicit tone in the middle of the range, so a chosen tone is not replaced by the first one', () => {
+    expect(cleanPaper({ tone: 2 }).tone).toBe(2);
+  });
+  it('keeps a card with an explicit first ribbon on the first ribbon, so the ribbon it was tied with does not move when saved', () => {
+    expect(cleanPaper({ ribbon: 0 }).ribbon).toBe(0);
+  });
+  it('gives a card with no ribbon sent the first ribbon, so a card that lost its ribbon opens with the same ribbon it was saved with', () => {
+    expect(cleanPaper({ tone: 1 }).ribbon).toBe(0);
+  });
+  it('keeps a card with no ribbon at all when it is sent -1, so an unribboned card does not gain a ribbon on open', () => {
+    expect(cleanPaper({ ribbon: -1 }).ribbon).toBe(-1);
+  });
+});
