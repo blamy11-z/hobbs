@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
-import { git, ownsGitLink, type Bench, type RunTests } from './bench.ts';
+import { git, ownsGitLink, SLOW_TEST_MS, type Bench, type RunTests, type TestRun } from './bench.ts';
 import { applyBreak } from './breaks.ts';
 import type { Break, Case } from './types.ts';
 
@@ -220,15 +220,31 @@ async function catchesBreak(bench: Bench, testDir: string, b: Break, runTests: R
   }
 }
 
-async function unstable(bench: Bench, testDir: string, runTests: RunTests, timeoutMs: number): Promise<string | undefined> {
+// Returns why the tests are not green three times in a row, or else the three runs.
+async function realRuns(bench: Bench, testDir: string, runTests: RunTests, timeoutMs: number): Promise<string | TestRun[]> {
+  const runs: TestRun[] = [];
   for (let attempt = 1; attempt <= 3; attempt++) {
     const run = await runTests(bench, testDir, timeoutMs);
+    runs.push(run);
     if (run.ok) continue;
     let why = run.failed.join('; ') || 'no failing test was named';
     if (run.timedOut) why = 'timed out';
     return `the tests failed on the real code (run ${attempt} of 3): ${why}`;
   }
-  return undefined;
+  return runs;
+}
+
+// The seconds differ from run to run, so they are not part of a test's name.
+const untimed = (name: string) => name.replace(/ \([\d.]+ s\)$/, '');
+
+// Slow in every run, so that one busy moment does not count. Only touched files: the Writer did not make the others.
+function slowProblems(bench: Bench, runs: TestRun[]): string[] {
+  const touched = new Set(changedFiles(bench).filter((file) => file.endsWith(SUFFIX)));
+  const [first, ...rest] = runs;
+  const later = rest.map((run) => new Set(run.slow.map(untimed)));
+  return (first?.slow ?? [])
+    .filter((name) => touched.has(name.split(' > ')[0]!) && later.every((slow) => slow.has(untimed(name))))
+    .map((name) => `too slow: ${name}. One test may take at most ${SLOW_TEST_MS / 1000} second; do the work without waiting inside a loop`);
 }
 
 export async function prove(bench: Bench, c: Case, runTests: RunTests, timeoutMs = 120_000): Promise<Proof> {
@@ -236,8 +252,10 @@ export async function prove(bench: Bench, c: Case, runTests: RunTests, timeoutMs
   restore(bench);
   const problems = diffProblems(bench, c.testDir);
   if (problems.length > 0) return { ok: false, reasons: problems, catches: [] };
-  const flaky = await unstable(bench, c.testDir, runTests, timeoutMs);
-  if (flaky) return { ok: false, reasons: [flaky], catches: [] };
+  const runs = await realRuns(bench, c.testDir, runTests, timeoutMs);
+  if (typeof runs === 'string') return { ok: false, reasons: [runs], catches: [] };
+  const slow = slowProblems(bench, runs);
+  if (slow.length > 0) return { ok: false, reasons: slow, catches: [] };
 
   const catches: string[] = [];
   const reasons: string[] = [];

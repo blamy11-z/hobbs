@@ -103,6 +103,14 @@ export function nextCase(events: Event[], config: Config): Case | undefined {
 
 interface Round { base: string; name: string; sweep?: 'before' | 'after' }
 
+// One red run is often only a busy machine, and giving up would cost the whole sweep of this target.
+async function testsPass(crew: Crew, bench: Bench, testDir: string): Promise<boolean> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    if ((await crew.outside.runTests(bench, testDir, crew.config.testTimeoutMs)).ok) return true;
+  }
+  return false;
+}
+
 async function sweepTarget(crew: Crew, bench: Bench, target: Target, round: Round): Promise<void> {
   const path = join(bench.dir, target.file);
   if (!existsSync(path)) throw new Error(`${target.file} does not exist on the base branch`);
@@ -110,8 +118,7 @@ async function sweepTarget(crew: Crew, bench: Bench, target: Target, round: Roun
   const todo = listBreaks(target.file, readFileSync(path, 'utf8')).filter((b) => !known.has(`${b.id} ${round.name}`));
   if (todo.length === 0) return;
   // With tests already red, every break would look caught.
-  const healthy = await crew.outside.runTests(bench, target.testDir, crew.config.testTimeoutMs);
-  if (!healthy.ok) throw new Error('the tests already fail on the base branch');
+  if (!(await testsPass(crew, bench, target.testDir))) throw new Error('the tests already fail on the base branch');
   for (const b of todo) {
     const started = crew.outside.clock();
     const verdict = await tryBreak(crew, bench, target.testDir, b);
@@ -136,10 +143,17 @@ export async function sweepTargets(crew: Crew, targets: Target[], round: Round):
   }
 }
 
-// The last sweep takes about as long as the first one did.
-const sweepCost = (events: Event[]) => events
-  .filter((event) => event.kind === 'break.tested' && event.round === 'before')
-  .reduce((sum, event) => sum + Number(event.ms), 0);
+const totalMs = (events: Event[]) => events.reduce((sum, event) => sum + Number(event.ms), 0);
+
+// Tests added during the night make every run longer, so the last sweep is priced at the recent pace,
+// and never below what the first one took.
+export function sweepCost(events: Event[]): number {
+  const tested = events.filter((event) => event.kind === 'break.tested');
+  const first = tested.filter((event) => event.round === 'before');
+  const newest = tested.slice(-20);
+  const average = totalMs(newest) / Math.max(1, newest.length);
+  return Math.max(totalMs(first), first.length * average);
+}
 
 async function runCases(shift: Shift): Promise<boolean> {
   const later = new Set<string>();

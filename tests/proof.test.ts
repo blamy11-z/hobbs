@@ -42,7 +42,7 @@ afterEach(() => {
   rmSync(bench.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }, 180_000);
 
-const result = (failed: string[] = []): TestRun => ({ ok: failed.length === 0, failed, total: 2, ms: 1, timedOut: false, crashed: false });
+const result = (failed: string[] = [], slow: string[] = []): TestRun => ({ ok: failed.length === 0, failed, slow, total: 2, ms: 1, timedOut: false, crashed: false });
 
 // Fails the new test only for the boundary break, as a real run would.
 const catchesBoundary: RunTests = async () => result(read('src/age.ts').includes('age > 18') ? ['tests/new.hobbs.test.ts > counts 18 as adult'] : []);
@@ -87,6 +87,32 @@ describe('prove', { timeout: 180_000 }, () => {
     const proof = await prove(bench, c, async () => result(++runs === 3 ? ['tests/new.hobbs.test.ts > flaky'] : []));
     expect(proof.ok).toBe(false);
     expect(proof.reasons[0]).toContain('run 3 of 3');
+  });
+
+  // Each real run reports the next list; the runs on broken code report none.
+  const slowIn = (...lists: string[][]): RunTests => async (...args) => {
+    const run = await catchesBoundary(...args);
+    return { ...run, slow: run.ok ? lists.shift() ?? [] : [] };
+  };
+
+  it('refuses a test that is slow in all three runs, whatever the seconds, and says what to do', async () => {
+    put('tests/new.hobbs.test.ts', NEW);
+    const name = 'tests/new.hobbs.test.ts > counts 18 as adult';
+
+    const proof = await prove(bench, c, slowIn([`${name} (4.7 s)`], [`${name} (4.6 s)`], [`${name} (1.2 s)`]));
+
+    expect(proof).toMatchObject({ ok: false, catches: [] });
+    expect(proof.reasons).toEqual([`too slow: ${name} (4.7 s). One test may take at most 1 second; do the work without waiting inside a loop`]);
+  });
+
+  it.each([
+    ['slow in only two runs', 'tests/new.hobbs.test.ts > x (2.0 s)', 2],
+    ['slow in an untouched file', 'tests/old.hobbs.test.ts > old title (2.0 s)', 3],
+    ['slow in a file of the owner', 'tests/age.test.ts > x (2.0 s)', 3],
+  ])('does not block on a test that is %s', async (_, slow, times) => {
+    put('tests/new.hobbs.test.ts', NEW);
+    const proof = await prove(bench, c, slowIn(...Array.from({ length: times }, () => [slow])));
+    expect(proof.ok).toBe(true);
   });
 
   it.each([

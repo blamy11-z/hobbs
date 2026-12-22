@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { main } from '../src/cli.ts';
 import { parseConfig } from '../src/config.ts';
-import { nextCase, startShift } from '../src/shift.ts';
+import { nextCase, startShift, sweepCost, sweepOnce } from '../src/shift.ts';
 import type { Event, EventKind } from '../src/types.ts';
 import { CONFIG, FILE, SOURCE, makeWorld, type World } from './world.ts';
 
@@ -64,7 +64,7 @@ describe('startShift', () => {
     // The test written for canVote notices the breaks of isChild too.
     world.outside.runTests = async (bench, testDir, timeoutMs) => {
       const side = /<= 13|< 14/.test(readFileSync(join(bench.dir, FILE), 'utf8')) && existsSync(join(bench.dir, 'tests/can-vote.hobbs.test.ts'));
-      return side ? { ok: false, failed: ['side'], total: 1, ms: 1, timedOut: false, crashed: false } : runTests(bench, testDir, timeoutMs);
+      return side ? { ok: false, failed: ['side'], slow: [], total: 1, ms: 1, timedOut: false, crashed: false } : runTests(bench, testDir, timeoutMs);
     };
 
     const { runDir, events } = await run();
@@ -132,6 +132,45 @@ describe('startShift', () => {
 
     expect(of(events, 'case.opened').map((event) => (event.case as { fn: string }).fn)).toEqual(['canVote', 'isChild']);
   }, 180_000);
+});
+
+describe('sweepOnce', () => {
+  // The first `red` runs fail, as they would on a busy machine.
+  const sweepWithRedRuns = async (red: number) => {
+    const { runTests } = world.outside;
+    let runs = 0;
+    world.outside.runTests = async (...args) => {
+      const run = await runTests(...args);
+      return ++runs <= red ? { ...run, ok: false } : run;
+    };
+    return sweepOnce(CONFIG, { root: world.root, outside: world.outside });
+  };
+
+  it('breaks a target whose tests are green on the third try', async () => {
+    const events = await sweepWithRedRuns(2);
+    expect(of(events, 'break.tested')).toHaveLength(3);
+    expect(of(events, 'case.dropped')).toEqual([]);
+  }, 60_000);
+
+  it('gives up on a target only after three red runs', async () => {
+    const events = await sweepWithRedRuns(3);
+    expect(of(events, 'break.tested')).toEqual([]);
+    expect(of(events, 'case.dropped').map((event) => event.reason)).toEqual(['the tests already fail on the base branch']);
+  }, 60_000);
+});
+
+describe('sweepCost', () => {
+  const tested = (round: string, ms: number): Event => ({ t: '2026-01-01T00:00:00.000Z', kind: 'break.tested', round, ms });
+  const many = (count: number, round: string, ms: number) => Array.from({ length: count }, () => tested(round, ms));
+
+  it('prices every break of the first sweep at the average of the newest 20 runs', () => {
+    expect(sweepCost([...many(30, 'before', 100), ...many(20, 'recheck:x', 500)])).toBe(30 * 500);
+  });
+
+  it('never reserves less than the first sweep took', () => {
+    expect(sweepCost([...many(2, 'before', 900), ...many(20, 'recheck:x', 1)])).toBe(1800);
+    expect(sweepCost([])).toBe(0);
+  });
 });
 
 describe('nextCase', () => {

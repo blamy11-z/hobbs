@@ -7,12 +7,17 @@ import { findProgram, pickEnv, SYSTEM_VARIABLES } from './programs.ts';
 
 // `base` is the commit the bench was reset to, so later diffs cannot drift when the branch moves.
 export interface Bench { root: string; name: string; dir: string; base: string }
-export interface TestRun { ok: boolean; failed: string[]; total: number; ms: number; timedOut: boolean; crashed: boolean }
+export interface TestRun { ok: boolean; failed: string[]; slow: string[]; total: number; ms: number; timedOut: boolean; crashed: boolean }
 export type RunTests = (bench: Bench, testDir: string, timeoutMs: number, only?: string[]) => Promise<TestRun>;
+
+// Well under vitest's own limit of 5 s per test, which a busy machine turns into a failure on correct code.
+export const SLOW_TEST_MS = 1000;
+
+interface Assertion { fullName: string; status: string; duration?: number | null }
 
 interface Report {
   numTotalTests: number;
-  testResults: { name: string; status: string; assertionResults: { fullName: string; status: string }[] }[];
+  testResults: { name: string; status: string; assertionResults: Assertion[] }[];
 }
 
 // Nothing can exist below a regular file, so git finds no hooks there.
@@ -166,17 +171,25 @@ function readReport(file: string): Report | undefined {
   }
 }
 
-function summarize(report: Report | undefined, dir: string): { failed: string[]; total: number; brokenFile: boolean } {
+function slowTests(file: string, assertions: Assertion[]): string[] {
+  return assertions
+    .filter((a) => (a.duration ?? 0) > SLOW_TEST_MS)
+    .map((a) => `${file} > ${a.fullName} (${(Number(a.duration) / 1000).toFixed(1)} s)`);
+}
+
+function summarize(report: Report | undefined, dir: string): { failed: string[]; slow: string[]; total: number; brokenFile: boolean } {
   const failed: string[] = [];
+  const slow: string[] = [];
   let brokenFile = report === undefined;
   for (const suite of report?.testResults ?? []) {
     const file = relative(realpathSync.native(dir), suite.name).replaceAll('\\', '/');
     const bad = suite.assertionResults.filter((a) => a.status === 'failed');
     failed.push(...bad.map((a) => `${file} > ${a.fullName}`));
+    slow.push(...slowTests(file, suite.assertionResults));
     // A file that fails without a failing test did not load or blew up outside the tests.
     if (suite.status === 'failed' && bad.length === 0) brokenFile = true;
   }
-  return { failed, total: report?.numTotalTests ?? 0, brokenFile };
+  return { failed, slow, total: report?.numTotalTests ?? 0, brokenFile };
 }
 
 export async function runTests(bench: Bench, testDir: string, timeoutMs: number, only: string[] = []): Promise<TestRun> {
@@ -188,9 +201,9 @@ export async function runTests(bench: Bench, testDir: string, timeoutMs: number,
   try {
     const { code, timedOut } = await runProcess(args, bench.dir, timeoutMs);
     const ms = Date.now() - started;
-    const { failed, total, brokenFile } = summarize(readReport(file), bench.dir);
+    const { failed, slow, total, brokenFile } = summarize(readReport(file), bench.dir);
     const crashed = !timedOut && (brokenFile || (code !== 0 && failed.length === 0));
-    return { ok: code === 0 && !timedOut && !crashed && total > 0, failed, total, ms, timedOut, crashed };
+    return { ok: code === 0 && !timedOut && !crashed && total > 0, failed, slow, total, ms, timedOut, crashed };
   } finally {
     rmSync(out, { recursive: true, force: true, maxRetries: 5 });
   }

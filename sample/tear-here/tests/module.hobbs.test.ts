@@ -144,11 +144,10 @@ describe('tear and creation limits', () => {
     const rc = hub.connect(r.sock);
     await hub.onMessage([...hub.conns][0], { t: 'hello', open: p.openKey });
     const chunk = Array.from({ length: 100 }, (_, i) => i);
-    for (let i = 0; i < 300; i++) {
-      rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: chunk }));
-      await tick();
-    }
-    rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: [1] }));
+    // A tear is stored as soon as it arrives, and waiting a timer turn after each one takes seconds.
+    for (let i = 0; i < 300; i++) rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: chunk }));
+    // Points are kept in pairs, so a lone number is dropped even without the limit.
+    rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: [1, 2] }));
     await tick();
     const stored = (p.opening.tears[0] as any[]).reduce((n: number, t: any) => n + t.pts.length, 0);
     expect(stored).toBe(30000);

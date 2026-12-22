@@ -86,7 +86,7 @@ export function makeWorld(): World {
         let failed: string[] = [];
         if (source.includes('return undefined')) failed = ['tests/vote.test.ts > votes'];
         else if (/> 18|>= 19/.test(source) && existsSync(join(bench.dir, 'tests/can-vote.hobbs.test.ts'))) failed = ['tests/can-vote.hobbs.test.ts > at 18'];
-        return { ok: failed.length === 0, failed, total: 1, ms: 1, timedOut: false, crashed: false };
+        return { ok: failed.length === 0, failed, slow: [], total: 1, ms: 1, timedOut: false, crashed: false };
       },
       github: {
         fetchBase: async () => 'main',

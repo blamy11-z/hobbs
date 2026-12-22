@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { gitWith, openBench, runTests } from '../src/bench.ts';
+import { gitWith, openBench, runTests, SLOW_TEST_MS } from '../src/bench.ts';
 
 let root = '';
 
@@ -97,6 +97,17 @@ describe('runTests', () => {
 
     put(bench.dir, 'src/add.ts', 'export const add = (a: number, b: number) => a - b;\n');
     expect(await runTests(bench, 'tests', 60_000)).toMatchObject({ ok: false, failed: ['tests/add.test.ts > adds'], crashed: false });
+  }, 120_000);
+
+  it('names the tests that took longer than the limit, with their seconds', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    put(bench.dir, 'tests/slow.test.ts', [
+      "import { it } from 'vitest';",
+      "it('is quick', () => {});",
+      `it('waits', () => new Promise((done) => setTimeout(done, ${SLOW_TEST_MS + 200})));`,
+    ].join('\n'));
+    const run = await runTests(bench, 'tests', 60_000, ['tests/slow.test.ts']);
+    expect(run.slow).toEqual([expect.stringMatching(/^tests\/slow\.test\.ts > waits \(\d+\.\d s\)$/)]);
   }, 120_000);
 
   it('keeps our secrets away from the tests', async () => {
