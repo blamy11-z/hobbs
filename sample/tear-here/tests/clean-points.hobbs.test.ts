@@ -1,0 +1,65 @@
+import { describe, it, expect } from 'vitest';
+import { Hub, cleanPaper } from '../shared/parcel.ts';
+
+describe('stroke points sent in the wrong shape', () => {
+  it('drops a stroke whose points arrive as text instead of drawing it from the letters', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: 'abcd' }] }).strokes).toEqual([]);
+  });
+  it('drops a stroke whose points are an object with a length instead of drawing it from its fields', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: { length: 4, 0: 1, 1: 2, 2: 3, 3: 4 } }] }).strokes).toEqual([]);
+  });
+  it('keeps the rest of the paper when one stroke has null points instead of failing the whole save', () => {
+    const p = cleanPaper({ pattern: 'dots', strokes: [{ c: 0, pts: null }, { c: 2, pts: [1, 2] }] });
+    expect(p.pattern).toBe('dots');
+    expect(p.strokes).toEqual([{ c: 2, pts: [1, 2] }]);
+  });
+  it('never hands back a stroke without a list of points, so the paper can still be drawn', () => {
+    for (const pts of ['abcd', null, undefined, 7, {}]) {
+      const p = cleanPaper({ strokes: [{ c: 0, pts }, { c: 2, pts: [1, 2] }] });
+      expect(Array.isArray(p.strokes)).toBe(true);
+      for (const s of p.strokes) expect(Array.isArray(s.pts)).toBe(true);
+    }
+  });
+});
+
+describe('tear points sent in the wrong shape while a present is being opened', () => {
+  async function opening() {
+    const hub = new Hub(null, () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.send(p, p.ownerKey);
+    const sock = () => {
+      const got: any[] = [];
+      return { got, sock: { send: (s: string) => got.push(JSON.parse(s)), close() {} } };
+    };
+    const watcher = sock();
+    hub.connect(watcher.sock);
+    hub.connect(sock().sock);
+    const [wrapper, recipient] = [...hub.conns];
+    await hub.onMessage(wrapper, { t: 'hello', wrap: p.id, name: 'Anna' });
+    await hub.onMessage(recipient, { t: 'hello', open: p.openKey });
+    const tear = (pts: unknown) => hub.onMessage(recipient, { t: 'tear', layer: 0, s: 1, pts });
+    const seen = () => watcher.got.filter((m) => m.t === 'tear');
+    return { p, tear, seen };
+  }
+
+  const wrongShapes: [string, unknown][] = [
+    ['text', 'abcd'],
+    ['an object with a length', { length: 4, 0: 1, 1: 2, 2: 3, 3: 4 }],
+    ['null', null],
+    ['missing', undefined],
+    ['a number', 7],
+  ];
+
+  for (const [label, pts] of wrongShapes) {
+    it(`ignores a tear whose points are ${label}, so the paper is not torn where nobody touched it and the opening carries on`, async () => {
+      const { p, tear, seen } = await opening();
+      await expect(tear(pts)).resolves.not.toThrow();
+      expect(seen()).toEqual([]);
+      expect(p.opening.tears[0] ?? []).toEqual([]);
+      await tear([10, 20]);
+      expect(seen().map((m) => m.pts)).toEqual([[10, 20]]);
+      expect(p.opening.tears[0]).toEqual([{ s: 1, pts: [10, 20] }]);
+    });
+  }
+});
