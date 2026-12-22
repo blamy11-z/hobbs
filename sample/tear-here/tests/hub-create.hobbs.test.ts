@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { Hub, LIMITS } from '../shared/parcel.ts';
+import { Hub, LIMITS, handleApi } from '../shared/parcel.ts';
+
+const postParcel = async (hub: Hub, body: unknown) => {
+  const r = await handleApi(hub, new Request('http://x/api/parcels', { method: 'POST', body: JSON.stringify(body) }), 'test');
+  return { status: r.status, data: (await r.json()) as any };
+};
 
 describe('hourly parcel limit window', () => {
   it('gives a sender their parcel slot back once a full hour has passed since their oldest parcel', async () => {
@@ -17,5 +22,35 @@ describe('hourly parcel limit window', () => {
     for (let i = 0; i < LIMITS.createsPerHour; i++) await hub.create('A', 'B', '9.9.9.9');
     t = 3600_000 - 1;
     await expect(hub.create('A', 'B', '9.9.9.9')).rejects.toThrow(/Too many/);
+  });
+});
+
+describe('parcel creation names', () => {
+  it('refuses a parcel whose recipient is left blank with a 400 and the prompt, so nobody gets a present addressed to no one', async () => {
+    const hub = new Hub(null);
+    const r = await postParcel(hub, { to: '', from: 'Anna' });
+    expect(r.status).toBe(400);
+    expect(r.data.error).toBe('Who is the present for?');
+  });
+
+  it('refuses a parcel with no recipient field at all with a 400, so a sender sees what to fix', async () => {
+    const hub = new Hub(null);
+    const r = await postParcel(hub, { from: 'Anna' });
+    expect(r.status).toBe(400);
+    expect(r.data.error).toMatch(/Who is the present for/);
+  });
+
+  it('refuses a blank sender name with a 400 and the prompt, so an unsigned parcel never reaches the recipient', async () => {
+    const hub = new Hub(null);
+    const r = await postParcel(hub, { to: 'Mom', from: '' });
+    expect(r.status).toBe(400);
+    expect(r.data.error).toBe('Add your name.');
+  });
+
+  it('refuses a parcel with no sender field at all with a 400 and the prompt, so the sender is asked for their name', async () => {
+    const hub = new Hub(null);
+    const r = await postParcel(hub, { to: 'Mom' });
+    expect(r.status).toBe(400);
+    expect(r.data.error).toBe('Add your name.');
   });
 });
