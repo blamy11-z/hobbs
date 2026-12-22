@@ -54,3 +54,31 @@ describe('updating a layer of a wrapped parcel', () => {
     expect(again?.layers.map((l) => l.note)).toEqual(['edited note']);
   });
 });
+
+describe('updateLayer on a live parcel', () => {
+  async function parcelWithLayer() {
+    const hub = new Hub(memStore());
+    const p = await hub.create('Mom', 'Anna');
+    const layer = hub.addLayer(p, 'Anna', {}, 'first note');
+    return { hub, p, layer };
+  }
+
+  it('hands back the saved layer, so a sender who keeps the result sees the new author and note', async () => {
+    const { hub, p, layer } = await parcelWithLayer();
+    const saved = hub.updateLayer(p, layer.id, layer.editKey, 'Leo', { pattern: 'plaid' }, 'v2');
+    expect(saved).toBeDefined();
+    expect(saved).toMatchObject({ id: layer.id, by: 'Leo', note: 'v2' });
+    expect(saved.paper.pattern).toBe('plaid');
+  });
+
+  it('tells open wrap views about the edit, so the person watching does not keep the old note until reload', async () => {
+    const { hub, p, layer } = await parcelWithLayer();
+    const w = fakeSock();
+    hub.connect(w.sock);
+    await hub.onMessage([...hub.conns][0], { t: 'hello', wrap: p.id, name: 'Mom' });
+    const before = w.got.length;
+    hub.updateLayer(p, layer.id, layer.editKey, 'Leo', { pattern: 'plaid' }, 'v2');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.got.length).toBeGreaterThan(before);
+  });
+});
