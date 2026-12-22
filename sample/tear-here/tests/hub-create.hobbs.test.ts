@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Hub, LIMITS, handleApi } from '../shared/parcel.ts';
+import { Hub, LIMITS, handleApi, isOpened, openView } from '../shared/parcel.ts';
 
 const postParcel = async (hub: Hub, body: unknown) => {
   const r = await handleApi(hub, new Request('http://x/api/parcels', { method: 'POST', body: JSON.stringify(body) }), 'test');
@@ -81,5 +81,29 @@ describe('parcel id and key lengths', () => {
     const r = await handleApi(hub, new Request(`http://x/api/parcels/${id}?owner=${ownerKey}`, { method: 'GET' }), 'test');
     const data = (await r.json()) as any;
     expect(data.owner.openKey).toHaveLength(12);
+  });
+});
+
+describe('new parcels start closed', () => {
+  it('a brand new parcel has no opening progress, start time, finish time, tears or thanks, so nobody sees a present partly opened before anyone has touched it', async () => {
+    const hub = new Hub(null, () => 5000);
+    const p = await hub.create('Mom', 'Anna');
+    expect(p.opening).toEqual({ progress: 0, startedAt: 0, doneAt: 0, tears: [], thanks: '' });
+  });
+
+  it('a parcel with one layer, just sent, is not shown as opened, so the recipient still gets to tear the paper before seeing the gift', async () => {
+    const hub = new Hub(null);
+    const p = await hub.create('Mom', 'Anna', '4.4.4.4');
+    hub.addLayer(p, 'Anna', {}, 'note');
+    hub.send(p, p.ownerKey);
+    expect(isOpened(p)).toBe(false);
+  });
+
+  it('the opening page of a freshly sent parcel reports it as not opened, so nobody sees a present that is still wrapped as already unwrapped', async () => {
+    const hub = new Hub(null);
+    const p = await hub.create('Mom', 'Anna', '4.4.4.4');
+    hub.addLayer(p, 'Anna', {}, 'note');
+    hub.send(p, p.ownerKey);
+    expect(openView(p).opened).toBe(false);
   });
 });
