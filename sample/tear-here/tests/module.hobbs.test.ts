@@ -122,3 +122,52 @@ describe('gift, thanks and sticker limits', () => {
     expect(kept[23].x).toBe(230);
   });
 });
+
+describe('tear and creation limits', () => {
+  const memStore = (): Store => {
+    const m = new Map<string, unknown>();
+    return { get: async (k) => structuredClone(m.get(k) ?? null), set: async (k, v) => void m.set(k, structuredClone(v)) };
+  };
+  const fakeSock = () => {
+    const got: any[] = [];
+    return { got, sock: { send: (s: string) => got.push(JSON.parse(s)), close() {} } };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('keeps exactly 30000 tear numbers on one layer and drops the 30001st, so a layer cannot hold more tearing than the paper allows', async () => {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const r = fakeSock();
+    const rc = hub.connect(r.sock);
+    await hub.onMessage([...hub.conns][0], { t: 'hello', open: p.openKey });
+    const chunk = Array.from({ length: 100 }, (_, i) => i);
+    for (let i = 0; i < 300; i++) {
+      rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: chunk }));
+      await tick();
+    }
+    rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: [1] }));
+    await tick();
+    const stored = (p.opening.tears[0] as any[]).reduce((n: number, t: any) => n + t.pts.length, 0);
+    expect(stored).toBe(30000);
+  });
+
+  it('lets one address make 30 parcels in an hour and refuses the 31st with 429, so one sender cannot flood the post office', async () => {
+    const hub = new Hub(null);
+    for (let i = 0; i < 30; i++) expect((await call(hub, 'POST', '/api/parcels', { to: 'Mom', from: 'Anna' })).status).toBe(201);
+    expect((await call(hub, 'POST', '/api/parcels', { to: 'Mom', from: 'Anna' })).status).toBe(429);
+  });
+});
+
+describe('ribbon limit', () => {
+  it('keeps a ribbon of 4 as it is, so the top ribbon a sender can pick still shows', () => {
+    expect(cleanPaper({ ribbon: 4 }).ribbon).toBe(4);
+  });
+
+  it('turns a ribbon of 5 into 4, so a ribbon value the paper does not draw is never stored', () => {
+    expect(cleanPaper({ ribbon: 5 }).ribbon).toBe(4);
+    expect(cleanPaper({ ribbon: 9 }).ribbon).toBe(4);
+  });
+});
