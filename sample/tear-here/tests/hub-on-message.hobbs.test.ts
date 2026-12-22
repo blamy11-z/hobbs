@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { Hub, type Store } from '../shared/parcel.ts';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Hub, LIMITS, type Store } from '../shared/parcel.ts';
 
 const memStore = () => {
   const m = new Map<string, unknown>();
@@ -287,6 +287,64 @@ describe('tears after the opening is complete', () => {
   });
 });
 	
+describe('tear point budget per layer', () => {
+  async function setup() {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const r = fakeSock();
+    hub.connect(r.sock);
+    const rConn = [...hub.conns][0];
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { hub, p, rConn };
+  }
+  const pointsOn = (p: any, layer: number) => (p.opening.tears[layer] ?? []).reduce((n: number, t: { pts: number[] }) => n + t.pts.length, 0);
+
+  it('a layer stops taking tear points once its budget is spent, so no strip can grow past what the layer allows', async () => {
+    const { hub, p, rConn } = await setup();
+    for (let i = 0; i < 100 && pointsOn(p, 0) < LIMITS.tearPoints; i++) {
+      const before = pointsOn(p, 0);
+      await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 1, pts: Array(400).fill(5) });
+      if (pointsOn(p, 0) === before) break;
+    }
+    const full = pointsOn(p, 0);
+    expect(full).toBe(LIMITS.tearPoints);
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 1, pts: [3, 3, 3] });
+    expect(pointsOn(p, 0)).toBe(full);
+  });
+
+  it('a single tear message keeps at most 400 points, so one oversized message cannot take more than the per-message allowance', async () => {
+    const { hub, p, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 1, pts: Array(1000).fill(5) });
+    expect(pointsOn(p, 0)).toBe(Math.min(400, LIMITS.tearPoints));
+  });
+});
+
+describe('tears are saved', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('a torn strip reaches storage after the save delay, so a closed tab does not lose what the recipient tore', async () => {
+    const store = memStore();
+    const hub = new Hub(store, () => 1000, 500);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    await vi.advanceTimersByTimeAsync(500);
+    const r = fakeSock();
+    hub.connect(r.sock);
+    const rConn = [...hub.conns][0];
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 1, pts: [10, 10, 50, 50] });
+    await vi.advanceTimersByTimeAsync(500);
+    const again = await new Hub(store).loadByOpen(p.openKey);
+    expect(again?.opening.tears[0]).toEqual([{ s: 1, pts: [10, 10, 50, 50] }]);
+  });
+});
+
 describe('tear stroke groups', () => {
   async function setup() {
     const hub = new Hub(memStore(), () => 1000, 0);
