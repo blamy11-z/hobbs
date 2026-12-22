@@ -114,6 +114,50 @@ describe('renderMarkdown', () => {
     expect(lines).toEqual([`- Gave up on 2 cases (\`open\`, \`close\`): ${'x'.repeat(157)}...`]);
   });
 
+  it('counts breaks caught on the side instead of calling them a failure', () => {
+    const log = [
+      ...events,
+      event('case.opened', { caseId: 'c3', breakIds: ['3'] }),
+      event('case.dropped', { caseId: 'c3', reason: 'already caught' }),
+      tested('3', 'caught', 'after'),
+    ];
+    const page = renderMarkdown(buildReport(log));
+    expect(bullets(page, 'What your tests notice now').at(-1)).toBe('- The new tests also caught 1 break on the side, without a pull request of its own.');
+    expect(part(page, 'What went wrong')).not.toContain('already caught');
+    expect(part(page, 'What went wrong')).not.toContain('was opened');
+    // The newest verdict counts.
+    expect(buildReport([...log, tested('3', 'missed', 'after')]).caughtOnTheSide).toBe(0);
+  });
+
+  it('names a break that was opened more than twice, and when', () => {
+    const at = (time: string, caseId: string): Event => ({
+      t: `2026-01-01T${time}:00.000Z`, kind: 'case.opened', case: { id: caseId, fn: 'Hub.create', breaks: [change('9')] },
+    });
+    const log = [at('11:06', 'a'), at('11:07', 'b'), at('11:08', 'c')];
+    expect(bullets(renderMarkdown(buildReport(log)), 'What went wrong')).toEqual([
+      '- `Hub.create` in src/a.ts, line 3: `a < b` becoming `a <= b`, was opened 3 times between 2026-01-01 11:06 and 2026-01-01 11:08 UTC.',
+    ]);
+    expect(buildReport(log.slice(1)).reopened).toEqual([]);
+  });
+
+  it('lets a merged proof stand over an older recheck that saw the break missed', () => {
+    const log = [
+      tested('1', 'missed'), tested('1', 'missed', 'after'),
+      event('case.proved', { caseId: 'c', ok: true, catches: ['1'] }), event('case.merged', { caseId: 'c' }),
+    ];
+    expect(buildReport(log).noticedNow).toBe(1);
+  });
+
+  it('says how long the longest stretch without a restart was', () => {
+    const at = (time: string, kind: EventKind, data = {}): Event => ({ t: `2026-01-01T${time}:00.000Z`, kind, ...data });
+    const log = [
+      at('00:00', 'shift.started'), at('01:00', 'shift.resumed', { downMs: 600_000 }),
+      at('03:30', 'shift.resumed', { downMs: 60_000 }), at('04:00', 'shift.ended'),
+    ];
+    expect(renderMarkdown(buildReport(log))).toContain('The longest stretch without a restart was 2 h 29 min.');
+    expect(renderMarkdown(buildReport([at('00:00', 'shift.started')]))).not.toContain('longest stretch');
+  });
+
   it('is calm about an empty log', () => {
     const page = renderMarkdown(buildReport([]));
     expect(page).toContain('I have not broken your code yet.');

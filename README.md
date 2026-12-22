@@ -95,6 +95,7 @@ signed in to GitHub, and a SonarQube Cloud project connected to the repository. 
 | Command | What it does |
 |---|---|
 | `node src/cli.ts shift --hours 7` | Works until the time is up. Run it again after a crash to continue |
+| `node src/cli.ts shift --extend 2` | Picks up an unfinished run and lets it end 2 hours from now. Without one, the same as `--hours 2`. Not together with `--hours` |
 | `node src/cli.ts sweep` | Only breaks the code and shows what the tests miss. No models, no pull requests |
 | `node src/cli.ts status` | What the current shift is doing |
 | `node src/cli.ts report` | Writes `report.md` and `report.html` for the last run |

@@ -587,9 +587,18 @@ async function recheck(crew: Crew, state: CaseState): Promise<string | undefined
   const now = existsSync(path) ? listBreaks(state.case.file, readFileSync(path, 'utf8')) : [];
   const same = now.filter((b) => state.case.breaks.some((old) => old.id === b.id));
   if (same.length === 0) return 'the code changed';
+  const round = `recheck:${state.case.id}`;
   const missed: Break[] = [];
   for (const b of same) {
-    if ((await tryBreak(crew, bench, state.case.testDir, b)) === 'missed') missed.push(b);
+    // A verdict logged before a crash stands, so that the log and this decision can never disagree.
+    let verdict = crew.log.events.find((event) => event.kind === 'break.tested' && event.id === b.id && event.round === round)?.verdict;
+    if (verdict === undefined) {
+      const started = crew.outside.clock();
+      verdict = await tryBreak(crew, bench, state.case.testDir, b);
+      // Without this line a caught break stays open in the log, and the same case is opened again and again.
+      crew.log.append('break.tested', { sweep: 'after', round, ...b, verdict, ms: crew.outside.clock() - started });
+    }
+    if (verdict === 'missed') missed.push(b);
   }
   if (missed.length === 0) return 'already caught';
   state.case.breaks = missed;

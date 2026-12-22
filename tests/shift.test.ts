@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { main } from '../src/cli.ts';
 import { parseConfig } from '../src/config.ts';
-import { startShift } from '../src/shift.ts';
+import { nextCase, startShift } from '../src/shift.ts';
 import type { Event, EventKind } from '../src/types.ts';
 import { CONFIG, FILE, SOURCE, makeWorld, type World } from './world.ts';
 
@@ -20,6 +21,8 @@ describe('startShift', () => {
 
     expect(of(events, 'break.tested').map((event) => [event.sweep, event.verdict])).toEqual([
       ['before', 'caught'], ['before', 'missed'], ['before', 'missed'],
+      // The case tests its two breaks again before any model is asked.
+      ['after', 'missed'], ['after', 'missed'],
       ['after', 'caught'], ['after', 'caught'], ['after', 'caught'],
     ]);
     expect(of(events, 'case.merged')).toHaveLength(1);
@@ -43,7 +46,7 @@ describe('startShift', () => {
     for (const kind of ['shift.started', 'case.written', 'case.proved', 'case.pr', 'case.merged'] as const) {
       expect(of(events, kind)).toHaveLength(1);
     }
-    expect(of(events, 'break.tested')).toHaveLength(6);
+    expect(of(events, 'break.tested')).toHaveLength(8);
     expect(existsSync(join(runDir, 'checkpoints', `${String(of(events, 'case.opened')[0]?.caseId)}.json`))).toBe(true);
   }, 60_000);
 
@@ -53,6 +56,58 @@ describe('startShift', () => {
     expect(of(events, 'case.opened')).toEqual([]);
     expect(of(events, 'break.tested').filter((event) => event.sweep === 'after')).toHaveLength(3);
   }, 60_000);
+
+  it('does not open a break again that the first merged test caught on the side', async () => {
+    world.put(FILE, `${SOURCE}export function isChild(age: number): boolean {\n  return age < 13;\n}\n`);
+    world.commit('a second function');
+    const { runTests } = world.outside;
+    // The test written for canVote notices the breaks of isChild too.
+    world.outside.runTests = async (bench, testDir, timeoutMs) => {
+      const side = /<= 13|< 14/.test(readFileSync(join(bench.dir, FILE), 'utf8')) && existsSync(join(bench.dir, 'tests/can-vote.hobbs.test.ts'));
+      return side ? { ok: false, failed: ['side'], total: 1, ms: 1, timedOut: false, crashed: false } : runTests(bench, testDir, timeoutMs);
+    };
+
+    const { runDir, events } = await run();
+
+    const opened = of(events, 'case.opened');
+    expect(opened.map((event) => (event.case as { fn: string }).fn)).toEqual(['canVote', 'isChild']);
+    expect(of(events, 'case.dropped').map((event) => event.reason)).toEqual(['already caught']);
+    const again = of(events, 'break.tested').filter((event) => event.round === `recheck:${String(opened[1]?.caseId)}`);
+    expect(again.map((event) => [event.sweep, event.verdict])).toEqual([['after', 'caught'], ['after', 'caught']]);
+    expect(of(events, 'break.tested').filter((event) => event.round === 'after')).toHaveLength(6);
+    const report = readFileSync(join(runDir, 'report.md'), 'utf8');
+    expect(report).toContain('also caught 2 breaks on the side');
+    expect(report).toContain('Nothing went wrong.');
+  }, 120_000);
+
+  it('moves the end of an unfinished run with --extend, and later restarts keep it', async () => {
+    const hang = async (extend?: number) => {
+      world.gates.push('hang');
+      const reached = new Promise<void>((done) => { world.onHang = done; });
+      void startShift(CONFIG, { root: world.root, outside: world.outside, extend });
+      await reached;
+    };
+    await hang();
+    await world.outside.sleep(30 * 60_000);
+    await hang(3);
+
+    const { events } = await run();
+
+    const [extended, later] = of(events, 'shift.resumed');
+    expect(extended?.endsAt).toBe('2030-01-01T03:30:00.000Z');
+    expect(later?.endsAt).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({ kind: 'shift.ended', t: '2030-01-01T03:30:00.000Z' });
+  }, 120_000);
+
+  it('takes --extend as the length of a new shift', async () => {
+    const { events } = await startShift(CONFIG, { root: world.root, outside: world.outside, extend: 0.1 });
+
+    expect(of(events, 'shift.started')[0]).toMatchObject({ hours: 0.1, endsAt: '2030-01-01T00:06:00.000Z' });
+  }, 60_000);
+
+  it('refuses --hours together with --extend', async () => {
+    await expect(main(['shift', '--hours', '1', '--extend', '1'], world.root)).rejects.toThrow('not both');
+  });
 
   it('drops a case that fails and ends the shift all the same', async () => {
     // Tirion gets three tries before the case is given up.
@@ -77,6 +132,25 @@ describe('startShift', () => {
 
     expect(of(events, 'case.opened').map((event) => (event.case as { fn: string }).fn)).toEqual(['canVote', 'isChild']);
   }, 180_000);
+});
+
+describe('nextCase', () => {
+  const t = '2026-01-01T00:00:00.000Z';
+  const change = (id: string, fn: string) => ({ id, file: FILE, fn });
+  const missed = (id: string, fn: string): Event => ({ t, kind: 'break.tested', sweep: 'before', round: 'before', ...change(id, fn), verdict: 'missed' });
+  // What a log written before the fix holds: the drop, but no new verdict.
+  const caught = (caseId: string): Event[] => [
+    { t, kind: 'case.opened', caseId, case: { id: caseId, file: FILE, fn: 'a', breaks: [change('1', 'a')] } },
+    { t, kind: 'case.dropped', caseId, reason: 'already caught' },
+  ];
+  const sweep = [missed('1', 'a'), missed('2', 'b')];
+  const next = (events: Event[]) => nextCase(events, CONFIG)?.breaks.map((b) => b.id);
+
+  it('never opens a break a third time after two cases found it caught', () => {
+    expect(next([...sweep, ...caught('x')])).toEqual(['1']);
+    expect(next([...sweep, ...caught('x'), ...caught('y')])).toEqual(['2']);
+    expect(next([...sweep, ...['u', 'v', 'w', 'x', 'y'].flatMap(caught)])).toEqual(['2']);
+  });
 });
 
 describe('parseConfig', () => {

@@ -17,7 +17,7 @@ import { waitForGate } from './sonar.ts';
 import type { TirionOptions, TirionResult } from './tirion.ts';
 import type { Config, Event } from './types.ts';
 
-const USAGE = 'usage: hobbs shift [--hours N] | sweep | report [run] | status | plug-test';
+const USAGE = 'usage: hobbs shift [--hours N | --extend N] | sweep | report [run] | status | plug-test';
 const print = (line: string) => console.log(redact(line));
 
 // Omega takes seconds to load, so only the commands that need it pay for it.
@@ -265,17 +265,22 @@ export async function plugTest(): Promise<boolean> {
   }
 }
 
-function hoursFrom(args: string[]): Partial<Config> {
-  const at = args.indexOf('--hours');
-  return at < 0 ? {} : { hours: Number(args[at + 1]) };
+function numberAfter(args: string[], option: string): number | undefined {
+  const at = args.indexOf(option);
+  return at < 0 ? undefined : Number(args[at + 1]);
 }
 
 async function shift(root: string, args: string[]): Promise<void> {
-  const config = loadConfig(root, hoursFrom(args));
+  const hours = numberAfter(args, '--hours');
+  const extend = numberAfter(args, '--extend');
+  if (hours !== undefined && extend !== undefined) throw new Error('use either --hours or --extend, not both');
+  // Loading the config with these hours also checks that the number is usable.
+  const wanted = extend ?? hours;
+  const config = loadConfig(root, wanted === undefined ? {} : { hours: wanted });
   const { startShift } = await shiftModule();
   const release = keepAwake();
   try {
-    await startShift(config, { root, outside: await realOutside(root, config), print });
+    await startShift(config, { root, outside: await realOutside(root, config), print, extend });
   } finally {
     release();
   }

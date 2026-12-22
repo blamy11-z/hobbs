@@ -18,6 +18,12 @@ export interface Report {
   open: ReportCase[];
   waits: { at: string; ms: number; reason: string }[];
   crashes: { at: string; ms: number; step: string }[];
+  // Only when the shift was restarted at least once.
+  longestStretch?: number;
+  // Missed in the first sweep and caught now, without a merged case of their own.
+  caughtOnTheSide: number;
+  // Breaks opened more than twice.
+  reopened: (ReportBreak & { times: number; from: string; to: string })[];
   missed: (ReportBreak & { harmless: boolean })[];
   // One per break, in source order.
   pins: Pin[];
@@ -31,6 +37,9 @@ interface CaseState {
 interface State {
   before: Map<string, Verdict>;
   after: Map<string, Verdict>;
+  newest: Map<string, Verdict>;
+  // When each break was put into a case.
+  openings: Map<string, string[]>;
   breaks: Map<string, ReportBreak>;
   cases: Map<string, CaseState>;
   harmless: Set<string>;
@@ -92,6 +101,7 @@ function breakTested(state: State, event: Event): void {
   const id = remember(state, data);
   const sweep = event.sweep === 'after' ? state.after : state.before;
   sweep.set(id, (event.verdict ?? data.verdict) as Verdict);
+  state.newest.set(id, (event.verdict ?? data.verdict) as Verdict);
 }
 
 function caseOpened(state: State, event: Event): void {
@@ -99,6 +109,14 @@ function caseOpened(state: State, event: Event): void {
   const breaks = list(fields(event.case).breaks ?? event.breaks);
   const ids = breaks.map((value) => (typeof value === 'string' ? value : remember(state, value)));
   item.breakIds = ids.length > 0 ? ids : list(event.breakIds).map(String);
+  for (const id of item.breakIds) state.openings.set(id, [...(state.openings.get(id) ?? []), event.t]);
+}
+
+function caseMerged(state: State, event: Event): void {
+  const item = caseFor(state, event);
+  item.merged = true;
+  // A recheck that saw the break missed is older than the merge, so the proof stands in again.
+  for (const id of item.catches) if (state.after.get(id) === 'missed') state.after.delete(id);
 }
 
 function caseJudged(state: State, event: Event): void {
@@ -149,7 +167,7 @@ function apply(state: State, events: Event[], index: number): void {
     case 'case.written': caseWritten(state, event); break;
     case 'case.pr':
     case 'case.gate': caseFor(state, event); break;
-    case 'case.merged': caseFor(state, event).merged = true; break;
+    case 'case.merged': caseMerged(state, event); break;
     case 'case.dropped': caseFor(state, event).reason = text(event.reason, text(event.reasons, 'no reason logged')); break;
     case 'wait': waited(state, event, events[index + 1]); break;
     case 'shift.resumed': resumed(state, event, events[index - 1]); break;
@@ -190,9 +208,27 @@ function total(values: number[]): number {
   return values.reduce((sum, value) => sum + value, 0);
 }
 
+// The time down does not count: a stretch ends when the process was last alive.
+function longestStretch(from: string | undefined, to: string | undefined, crashes: Report['crashes']): number | undefined {
+  if (crashes.length === 0) return undefined;
+  let start = from;
+  let longest = 0;
+  for (const crash of crashes) {
+    longest = Math.max(longest, span(start, crash.at) - crash.ms);
+    start = crash.at;
+  }
+  return Math.max(longest, span(start, to));
+}
+
+function reopened(state: State): Report['reopened'] {
+  return [...state.openings]
+    .filter(([, at]) => at.length > 2)
+    .map(([id, at]) => ({ ...(state.breaks.get(id) ?? toBreak({ id })), times: at.length, from: at[0]!, to: at.at(-1)! }));
+}
+
 export function buildReport(events: Event[]): Report {
   const state: State = {
-    before: new Map(), after: new Map(), breaks: new Map(), cases: new Map(),
+    before: new Map(), after: new Map(), newest: new Map(), openings: new Map(), breaks: new Map(), cases: new Map(),
     harmless: new Set(), waits: [], crashes: [], written: [], unpriced: 0, ended: false,
   };
   events.forEach((_, index) => apply(state, events, index));
@@ -204,13 +240,18 @@ export function buildReport(events: Event[]): Report {
     .sort((a, b) => sourceOrder(state.breaks.get(a), state.breaks.get(b)));
   const missedIds = ids.filter((id) => !verdictNow(state, id, fixed));
   const missed = new Set(missedIds);
+  const from = state.startedAt ?? events[0]?.t;
+  const to = state.ended ? state.endedAt : events.at(-1)?.t;
   return {
     tested: ids.length,
     noticedBefore: ids.filter((id) => noticed(state.before.get(id))).length,
     noticedNow: ids.length - missedIds.length,
     ended: state.ended,
-    from: state.startedAt ?? events[0]?.t,
-    to: state.ended ? state.endedAt : events.at(-1)?.t,
+    from,
+    to,
+    longestStretch: longestStretch(from, to, state.crashes),
+    caughtOnTheSide: ids.filter((id) => state.before.get(id) === 'missed' && state.newest.get(id) === 'caught' && !fixed.has(id)).length,
+    reopened: reopened(state),
     cost: state.written.length === 0 && state.unpriced > 0 ? undefined : total(state.written),
     unpriced: state.unpriced,
     merged: cases.filter((item) => item.merged).map((item) => finished(state, item)),
@@ -275,7 +316,8 @@ function subtitle(data: Report): string {
   const facts = [`${counted(data.merged.length, 'pull request')} merged`, price(data)];
   if (data.from && data.crashes.length === 0) facts.push('nobody touched it');
   const sentence = facts.join(', ');
-  return `${times(data)} ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
+  const stretch = data.longestStretch === undefined ? '' : ` The longest stretch without a restart was ${duration(data.longestStretch)}.`;
+  return `${times(data)} ${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.${stretch}`;
 }
 
 const named = (fn: string): Part => (fn === '' || fn === MODULE ? 'top level' : { code: fn });
@@ -391,10 +433,27 @@ function droppedLine(group: ReportCase[]): Line {
   return [`Gave up on ${counted(group.length, 'case')} (`, ...parts, `): ${sentenceEnd(cut(group[0]!.reason!))}`];
 }
 
+function reopenedLine(value: Report['reopened'][number]): Line {
+  const what: Line = value.file === ''
+    ? ['Break ', { code: value.id }]
+    : [named(value.fn), ` in ${value.file}, line ${value.line}: `, ...changed(value)];
+  return [...what, `, was opened ${value.times} times between ${when(value.from)} and ${when(value.to)} UTC.`];
+}
+
+function noticedLines(data: Report): Line[] {
+  const side = data.caughtOnTheSide;
+  const lines = data.merged.map(mergedLine);
+  if (side === 0) return lines;
+  return [...lines, [`The new tests also caught ${counted(side, 'break')} on the side, without a pull request of ${side === 1 ? 'its' : 'their'} own.`]];
+}
+
 function wentWrong(data: Report): Line[] {
+  // Finding a break already caught is good news, unless the same break kept coming back.
+  const dropped = data.dropped.filter((value) => value.reason !== 'already caught');
   const waits = groupBy(data.waits, (value) => value.reason);
   return [
-    ...groupBy(data.dropped, (value) => value.reason!).map(droppedLine),
+    ...groupBy(dropped, (value) => value.reason!).map(droppedLine),
+    ...data.reopened.map(reopenedLine),
     ...data.crashes.map((value) => [`Stopped unexpectedly during ${value.step}, down for ${duration(value.ms)}, back at ${when(value.at)} UTC.`]),
     ...waits.map((group) => [`Waited ${duration(total(group.map((value) => value.ms)))} in total, ${counted(group.length, 'time')}: ${sentenceEnd(cut(group[0]!.reason))}`]),
   ];
@@ -412,7 +471,7 @@ function shrugged(data: Report): Line[] {
 
 function sections(data: Report): Section[] {
   return [
-    { title: 'What your tests notice now', empty: 'Nothing new: no pull request was merged, so the locks are as I found them.', lines: data.merged.map(mergedLine) },
+    { title: 'What your tests notice now', empty: 'Nothing new: no pull request was merged, so the locks are as I found them.', lines: noticedLines(data) },
     { title: 'Needs you', empty: 'Nothing. Enjoy the coffee.', lines: needs(data) },
     { title: 'What went wrong', empty: 'Nothing went wrong.', lines: wentWrong(data) },
     { title: 'Judged harmless', empty: 'Nothing was judged harmless.', lines: shrugged(data) },

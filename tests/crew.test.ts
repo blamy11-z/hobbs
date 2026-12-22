@@ -33,7 +33,7 @@ describe('runCase', () => {
   it('writes, proves, opens a pull request and merges it, committing as the crew in UTC', async () => {
     expect(await runCase(crew, c)).toBe('merged');
 
-    expect(kinds()).toEqual(['case.judged', 'case.written', 'case.proved', 'case.pr', 'case.gate', 'case.merged']);
+    expect(kinds()).toEqual(['break.tested', 'break.tested', 'case.judged', 'case.written', 'case.proved', 'case.pr', 'case.gate', 'case.merged']);
     const [prompt] = world.writer;
     expect(prompt).toContain('line 2: ">=" becomes ">"');
     expect(prompt).toContain('2|   return age >= 18;');
@@ -135,7 +135,7 @@ describe('runCase', () => {
     expect(await runCase(crew, c)).toBe('merged');
 
     const title = 'Notice when an 18 year old cannot vote';
-    expect(crew.log.events).toMatchObject([
+    expect(crew.log.events.filter((event) => event.kind !== 'break.tested')).toMatchObject([
       { kind: 'case.judged', loses: 'an 18 year old cannot vote' },
       { kind: 'case.written', complete: false },
       { kind: 'case.proved', ok: true },
@@ -220,8 +220,19 @@ describe('runCase', () => {
 
     expect(await runCase(crew, c)).toBe('dropped');
 
-    expect(crew.log.events).toMatchObject([{ kind: 'case.dropped', reason: 'already caught' }]);
+    const tried = c.breaks.map((b) => ({ kind: 'break.tested', sweep: 'after', round: 'recheck:3f2a', ...b, verdict: 'caught', ms: 0 }));
+    expect(crew.log.events).toMatchObject([...tried, { kind: 'case.dropped', reason: 'already caught' }]);
     expect([...world.inspector, ...world.writer]).toEqual([]);
+  }, 60_000);
+
+  it('does not write a recheck verdict a second time after a crash', async () => {
+    const [first] = c.breaks;
+    crew.log.append('break.tested', { sweep: 'after', round: 'recheck:3f2a', ...first, verdict: 'missed', ms: 1 });
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    const tried = crew.log.events.filter((event) => event.kind === 'break.tested');
+    expect(tried.map((event) => event.id)).toEqual(c.breaks.map((b) => b.id));
   }, 60_000);
 });
 

@@ -16,6 +16,8 @@ export interface ShiftOptions {
   outside: Outside;
   print?: (line: string) => void;
   onStep?: Crew['onStep'];
+  // Hours from now at which the run ends; an unfinished run otherwise keeps the end it had.
+  extend?: number;
 }
 
 export interface ShiftState {
@@ -29,6 +31,8 @@ const CASE_MINIMUM_MS = 10 * MINUTE;
 const WATCH_MS = 5 * MINUTE;
 const BREAKS_PER_CASE = 3;
 const ALREADY_CAUGHT = 'already caught';
+// A break that was found caught this often is never opened again, whatever the verdicts say.
+const ALREADY_CAUGHT_LIMIT = 2;
 
 interface Shift extends Crew {
   endsAt: number;
@@ -79,6 +83,8 @@ export function nextCase(events: Event[], config: Config): Case | undefined {
   const opened = events.filter((event) => event.kind === 'case.opened');
   const counted = opened.filter((event) => !retired.has(event.caseId)).map((event) => event.case as Case);
   const taken = new Set(counted.flatMap((c) => c.breaks.map((b) => b.id)));
+  const found = opened.filter((event) => retired.has(event.caseId)).flatMap((event) => (event.case as Case).breaks.map((b) => b.id));
+  for (const id of found) if (found.filter((other) => other === id).length >= ALREADY_CAUGHT_LIMIT) taken.add(id);
   for (const event of events) {
     if (event.kind === 'case.judged') for (const id of event.harmless as string[]) taken.add(id);
   }
@@ -226,26 +232,29 @@ function lastAlive(runDir: string, events: Event[]): number {
   return Math.max(Date.parse(events.at(-1)!.t), beat || 0);
 }
 
-function begin(shift: Shift): void {
+function begin(shift: Shift, extend: number | undefined): void {
   const { log, runDir, config } = shift;
   const started = log.events.find((event) => event.kind === 'shift.started');
   const now = shift.outside.clock();
   if (!started) {
-    shift.endsAt = now + config.hours * 60 * MINUTE;
-    log.append('shift.started', { hours: config.hours, endsAt: new Date(shift.endsAt).toISOString() });
+    shift.endsAt = now + (extend ?? config.hours) * 60 * MINUTE;
+    log.append('shift.started', { hours: extend ?? config.hours, endsAt: new Date(shift.endsAt).toISOString() });
     shift.print(`shift started, ends ${new Date(shift.endsAt).toISOString()}`);
     return;
   }
-  shift.endsAt = Date.parse(String(started.endsAt));
+  const newest = log.events.findLast((event) => (event.kind === 'shift.started' || event.kind === 'shift.resumed') && event.endsAt !== undefined);
+  shift.endsAt = extend === undefined ? Date.parse(String(newest?.endsAt)) : now + extend * 60 * MINUTE;
+  const endsAt = extend === undefined ? undefined : new Date(shift.endsAt).toISOString();
   const downMs = Math.max(0, now - lastAlive(runDir, log.events));
   const { caseId, step } = position(runDir, log.events);
   const inFlight = caseId ? `case ${caseId} at ${step}` : step;
-  log.append('shift.resumed', { downMs, caseId, step, inFlight });
+  log.append('shift.resumed', { downMs, caseId, step, inFlight, endsAt });
   shift.print(`picked up ${inFlight} after ${Math.round(downMs / 1000)} s down`);
+  if (endsAt) shift.print(`the shift now ends ${endsAt}`);
 }
 
 export async function startShift(config: Config, options: ShiftOptions): Promise<{ runDir: string; events: Event[] }> {
-  const { root, outside, print = () => {}, onStep } = options;
+  const { root, outside, print = () => {}, onStep, extend } = options;
   const runDir = openRun(root, outside.clock());
   const log = openLog(runDir, () => new Date(outside.clock()));
   const state = loadJson<ShiftState>(statePath(runDir)) ?? { phase: 'before', blobs: {} };
@@ -253,7 +262,7 @@ export async function startShift(config: Config, options: ShiftOptions): Promise
     root, runDir, config, outside, log, print, onStep, state, endsAt: 0,
     deadline: () => shift.endsAt - sweepCost(log.events),
   };
-  begin(shift);
+  begin(shift, extend);
   const beat = () => {
     try {
       writeFileSync(heartbeatPath(runDir), new Date(outside.clock()).toISOString());
