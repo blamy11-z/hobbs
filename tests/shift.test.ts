@@ -64,7 +64,7 @@ describe('startShift', () => {
     // The test written for canVote notices the breaks of isChild too.
     world.outside.runTests = async (bench, testDir, timeoutMs) => {
       const side = /<= 13|< 14/.test(readFileSync(join(bench.dir, FILE), 'utf8')) && existsSync(join(bench.dir, 'tests/can-vote.hobbs.test.ts'));
-      return side ? { ok: false, failed: ['side'], slow: [], total: 1, ms: 1, timedOut: false, crashed: false } : runTests(bench, testDir, timeoutMs);
+      return side ? { ok: false, failed: ['side'], slow: [], total: 1, ms: 1, timedOut: false, crashed: false, onlyTimeouts: false } : runTests(bench, testDir, timeoutMs);
     };
 
     const { runDir, events } = await run();

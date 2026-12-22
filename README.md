@@ -83,6 +83,7 @@ disk after every step:
 | What happens | What Hobbs does |
 |---|---|
 | The process is killed | Start the same command again. It finds the unfinished run, logs how long it was down and which step was in flight, and repeats only that step |
+| The machine is busy and a test times out | Runs the tests again before it believes the failure |
 | The model's usage limit is reached | Logs a `wait` with the reset time, sleeps until then, repeats the step |
 | Tirion fails without writing anything | Waits 5 minutes and tries again. After three failures in a row it drops that case and moves on |
 | GitHub or SonarQube is down | Waits and retries. Pushing, opening and merging are safe to repeat. If SonarQube does not answer for 10 minutes three times, the case is dropped |

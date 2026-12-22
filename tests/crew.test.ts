@@ -1,9 +1,9 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { git } from '../src/bench.ts';
+import { git, type TestRun } from '../src/bench.ts';
 import { listBreaks } from '../src/breaks.ts';
-import { functionSource, pullRequestTitle, runCase, testFileFor, type Crew } from '../src/crew.ts';
+import { functionSource, pullRequestTitle, runCase, testFileFor, tryBreak, type Crew } from '../src/crew.ts';
 import { openLog } from '../src/log.ts';
 import type { Case } from '../src/types.ts';
 import { CONFIG, FILE, SOURCE, WRITTEN, failed, makeWorld, type World } from './world.ts';
@@ -233,6 +233,83 @@ describe('runCase', () => {
 
     const tried = crew.log.events.filter((event) => event.kind === 'break.tested');
     expect(tried.map((event) => event.id)).toEqual(c.breaks.map((b) => b.id));
+  }, 60_000);
+});
+
+describe('tryBreak', () => {
+  const green: TestRun = { ok: true, failed: [], slow: [], total: 1, ms: 1, timedOut: false, crashed: false, onlyTimeouts: false };
+  const red: TestRun = { ...green, ok: false, failed: ['tests/vote.test.ts > votes'] };
+  const late: TestRun = { ...red, onlyTimeouts: true };
+
+  // Hands out the runs in turn and notes the code each one saw.
+  const tryWith = async (...runs: (TestRun | Error)[]) => {
+    const seen: string[] = [];
+    world.outside.runTests = async () => {
+      seen.push(readFileSync(join(world.root, FILE), 'utf8'));
+      const next = runs.shift();
+      if (!next || next instanceof Error) throw next ?? new Error('one run too many');
+      return next;
+    };
+    const bench = { root: world.root, name: 'b', dir: world.root, base: '' };
+    const verdict = await tryBreak(crew, bench, 'tests', c.breaks[0]!).catch((error: Error) => error.message);
+    expect(readFileSync(join(world.root, FILE), 'utf8')).toBe(SOURCE);
+    return { verdict, seen };
+  };
+
+  it.each([
+    ['missed', 'the second run is green', [late, green]],
+    ['caught', 'it times out twice', [late, late]],
+    ['caught', 'the second run fails otherwise', [late, red]],
+  ])('says %s when %s, with the break in both runs', async (expected, _, runs) => {
+    const { verdict, seen } = await tryWith(...runs);
+
+    expect(verdict).toBe(expected);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toBe(seen[0]);
+    expect(seen[0]).not.toBe(SOURCE);
+  });
+
+  it('runs a normal failure only once', async () => {
+    expect(await tryWith(red)).toMatchObject({ verdict: 'caught', seen: { length: 1 } });
+  });
+
+  it('puts the code back when the second run throws', async () => {
+    expect((await tryWith(late, new Error('boom'))).verdict).toBe('boom');
+  });
+});
+
+describe('a timeout in the proof', () => {
+  // Every failure on a break is a timeout; `again` says whether it also fails the second time.
+  const timeOut = (again: boolean) => {
+    const { runTests } = world.outside;
+    const proofRuns: boolean[] = [];
+    world.outside.runTests = async (...args) => {
+      const run = await runTests(...args);
+      // Only the proof's runs on broken code name the files to run.
+      if (!args[3] || run.ok) return run;
+      proofRuns.push(true);
+      const second = proofRuns.length % 2 === 0;
+      return second && !again ? { ...run, ok: true, failed: [] } : { ...run, onlyTimeouts: true };
+    };
+    return proofRuns;
+  };
+
+  it('is no proof when the second run is green', async () => {
+    const proofRuns = timeOut(false);
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(crew.log.events.find((event) => event.kind === 'case.proved')).toMatchObject({ ok: false, catches: [] });
+    expect(proofRuns.length % 2).toBe(0);
+  }, 180_000);
+
+  it('is proof when it happens twice', async () => {
+    const proofRuns = timeOut(true);
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(proofRuns.length).toBeGreaterThan(0);
+    expect(proofRuns.length % 2).toBe(0);
   }, 60_000);
 });
 

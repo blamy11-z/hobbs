@@ -164,6 +164,8 @@ export async function tryBreak(crew: Crew, bench: Bench, testDir: string, b: Bre
     writeFileSync(path, applyBreak(source, b));
     const run = await crew.outside.runTests(bench, testDir, crew.config.testTimeoutMs);
     if (run.timedOut) return 'timeout';
+    // A busy machine times tests out on any code. A break that makes a test wait forever fails again.
+    if (run.onlyTimeouts) return (await crew.outside.runTests(bench, testDir, crew.config.testTimeoutMs)).ok ? 'missed' : 'caught';
     if (run.failed.length > 0) return 'caught';
     return run.ok ? 'missed' : 'invalid';
   } finally {
@@ -409,11 +411,21 @@ async function write(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
   }
 }
 
+// The proof takes a red Hobbs test on broken code as a catch, so a timeout alone would pass it. It is wrapped here
+// to get the same second look. Only those runs name test files; the three runs on the real code stay strict.
+function secondLook(runTests: RunTests): RunTests {
+  return async (...args) => {
+    const run = await runTests(...args);
+    const onBreak = args[3] !== undefined;
+    return onBreak && run.onlyTimeouts ? runTests(...args) : run;
+  };
+}
+
 async function proveStep(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
   const bench = await openBench(crew.root, 'prover', state.head!);
   // The reset already removed any break a crash left, so the saved copy of the old source must not come back.
   rmSync(`${bench.dir}.restore.json`, { force: true });
-  const proof = await prove({ ...bench, base: state.base }, state.case, crew.outside.runTests, crew.config.testTimeoutMs);
+  const proof = await prove({ ...bench, base: state.base }, state.case, secondLook(crew.outside.runTests), crew.config.testTimeoutMs);
   state.results.prove = proof;
   logOnce(crew, 'case.proved', state, { ok: proof.ok, catches: proof.catches, reasons: proof.reasons });
   return { ok: proof.ok };

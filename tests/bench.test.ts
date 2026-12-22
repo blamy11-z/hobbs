@@ -133,6 +133,30 @@ describe('runTests', () => {
     expect(await runTests(bench, 'tests', 60_000)).toMatchObject({ ok: false, failed: [], crashed: true });
   }, 120_000);
 
+  it('tells failures that are all timeouts from other failures', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    put(bench.dir, 'tests/late.test.ts', [
+      "import { beforeEach, describe, it } from 'vitest';",
+      'const never = () => new Promise<void>(() => {});',
+      "it('waits forever', never, 50);",
+      "describe('hooked', () => { beforeEach(never, 50); it('never starts', () => {}); });",
+    ].join('\n'));
+    // Quoting vitest's words in a failed expect is not a timeout.
+    put(bench.dir, 'tests/quote.test.ts', [
+      "import { expect, it } from 'vitest';",
+      "it('quotes', () => expect('x').toBe('Test timed out in 5000ms'));",
+    ].join('\n'));
+    put(bench.dir, 'tests/broken.test.ts', 'export const x = (;\n');
+    const only = (...files: string[]) => runTests(bench, 'tests', 60_000, files);
+
+    const late = await only('tests/late.test.ts');
+    expect(late).toMatchObject({ ok: false, onlyTimeouts: true });
+    expect(late.failed).toHaveLength(2);
+    expect(await only('tests/late.test.ts', 'tests/quote.test.ts')).toMatchObject({ onlyTimeouts: false });
+    expect(await only('tests/late.test.ts', 'tests/broken.test.ts')).toMatchObject({ onlyTimeouts: false, crashed: true });
+    expect(await only('tests/add.test.ts')).toMatchObject({ ok: true, onlyTimeouts: false });
+  }, 120_000);
+
   it('kills the whole process tree on timeout', async () => {
     const bench = await openBench(root, 'a', 'HEAD');
     const beat = join(root, 'beat.txt');

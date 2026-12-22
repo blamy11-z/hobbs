@@ -7,13 +7,13 @@ import { findProgram, pickEnv, SYSTEM_VARIABLES } from './programs.ts';
 
 // `base` is the commit the bench was reset to, so later diffs cannot drift when the branch moves.
 export interface Bench { root: string; name: string; dir: string; base: string }
-export interface TestRun { ok: boolean; failed: string[]; slow: string[]; total: number; ms: number; timedOut: boolean; crashed: boolean }
+export interface TestRun { ok: boolean; failed: string[]; slow: string[]; total: number; ms: number; timedOut: boolean; crashed: boolean; onlyTimeouts: boolean }
 export type RunTests = (bench: Bench, testDir: string, timeoutMs: number, only?: string[]) => Promise<TestRun>;
 
 // Well under vitest's own limit of 5 s per test, which a busy machine turns into a failure on correct code.
 export const SLOW_TEST_MS = 1000;
 
-interface Assertion { fullName: string; status: string; duration?: number | null }
+interface Assertion { fullName: string; status: string; duration?: number | null; failureMessages?: string[] | null }
 
 interface Report {
   numTotalTests: number;
@@ -177,8 +177,20 @@ function slowTests(file: string, assertions: Assertion[]): string[] {
     .map((a) => `${file} > ${a.fullName} (${(Number(a.duration) / 1000).toFixed(1)} s)`);
 }
 
-function summarize(report: Report | undefined, dir: string): { failed: string[]; slow: string[]; total: number; brokenFile: boolean } {
+// Anchored to the start, so that an assertion which only quotes these words does not count.
+const TIMEOUT_MESSAGE = /^(?:(?:Error|TestTimeoutError|HookTimeoutError): )?(?:Test|Hook) timed out in \d/;
+
+// Every message, because a test can fail an expect and then also time out in a hook.
+function failedByTimeout(a: Assertion): boolean {
+  const messages = a.failureMessages ?? [];
+  return messages.length > 0 && messages.every((message) => TIMEOUT_MESSAGE.test(message));
+}
+
+interface Summary { failed: string[]; slow: string[]; total: number; brokenFile: boolean; onlyTimeouts: boolean }
+
+function summarize(report: Report | undefined, dir: string): Summary {
   const failed: string[] = [];
+  let otherFailure = false;
   const slow: string[] = [];
   let brokenFile = report === undefined;
   for (const suite of report?.testResults ?? []) {
@@ -186,10 +198,12 @@ function summarize(report: Report | undefined, dir: string): { failed: string[];
     const bad = suite.assertionResults.filter((a) => a.status === 'failed');
     failed.push(...bad.map((a) => `${file} > ${a.fullName}`));
     slow.push(...slowTests(file, suite.assertionResults));
+    if (!bad.every(failedByTimeout)) otherFailure = true;
     // A file that fails without a failing test did not load or blew up outside the tests.
     if (suite.status === 'failed' && bad.length === 0) brokenFile = true;
   }
-  return { failed, slow, total: report?.numTotalTests ?? 0, brokenFile };
+  const onlyTimeouts = failed.length > 0 && !otherFailure && !brokenFile;
+  return { failed, slow, total: report?.numTotalTests ?? 0, brokenFile, onlyTimeouts };
 }
 
 export async function runTests(bench: Bench, testDir: string, timeoutMs: number, only: string[] = []): Promise<TestRun> {
@@ -201,9 +215,9 @@ export async function runTests(bench: Bench, testDir: string, timeoutMs: number,
   try {
     const { code, timedOut } = await runProcess(args, bench.dir, timeoutMs);
     const ms = Date.now() - started;
-    const { failed, slow, total, brokenFile } = summarize(readReport(file), bench.dir);
+    const { failed, slow, total, brokenFile, onlyTimeouts } = summarize(readReport(file), bench.dir);
     const crashed = !timedOut && (brokenFile || (code !== 0 && failed.length === 0));
-    return { ok: code === 0 && !timedOut && !crashed && total > 0, failed, slow, total, ms, timedOut, crashed };
+    return { ok: code === 0 && !timedOut && !crashed && total > 0, failed, slow, total, ms, timedOut, crashed, onlyTimeouts };
   } finally {
     rmSync(out, { recursive: true, force: true, maxRetries: 5 });
   }
