@@ -220,3 +220,69 @@ describe('tears without a valid layer', () => {
     expect(w.got.filter((m) => m.t === 'tear' && m.layer === 1)).toEqual([]);
   });
 });
+
+describe('tears on a layer that is not the one being opened', () => {
+  async function setup() {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const r = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(r.sock);
+    const [wConn, rConn] = [...hub.conns];
+    await hub.onMessage(wConn, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { hub, p, w, rConn };
+  }
+
+  it('a tear on a layer still under the one being opened is refused, so a strip cannot be torn off before the layers above it are opened', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 1, s: 1, pts: [10, 10, 50, 50] });
+    expect(p.opening.tears[1]).toBeUndefined();
+    expect(p.opening.startedAt).toBeFalsy();
+    expect(w.got.filter((m) => m.t === 'tear' || m.t === 'started')).toEqual([]);
+  });
+
+  it('a tear on a layer already opened is refused, so a stale stroke cannot change a layer the recipient has moved past', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 1, pts: [10, 10] });
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 2, pts: [1, 1] });
+    expect(p.opening.tears[0]).toEqual([{ s: 1, pts: [10, 10] }]);
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 1, pts: [10, 10] }]);
+  });
+
+  it('a tear for a layer past the last one is refused, so nothing is stored or shown for a layer that does not exist', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 2, s: 1, pts: [10, 10] });
+    expect(p.opening.tears[2]).toBeUndefined();
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([]);
+  });
+});
+
+describe('tears after the opening is complete', () => {
+  it('a tear for the index just past the last layer is refused and not sent to late joiners, so a finished parcel does not show phantom strokes', async () => {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const r = fakeSock();
+    hub.connect(r.sock);
+    const [rConn] = [...hub.conns];
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    await hub.onMessage(rConn, { t: 'progress', n: 2 });
+    expect(p.opening.progress).toBe(2);
+    await hub.onMessage(rConn, { t: 'tear', layer: 2, s: 1, pts: [10, 10, 50, 50] });
+    expect(p.opening.tears[2]).toBeUndefined();
+    const late = fakeSock();
+    hub.connect(late.sock);
+    const lateConn = [...hub.conns][1];
+    await hub.onMessage(lateConn, { t: 'hello', open: p.openKey });
+    expect(late.got.find((m) => m.t === 'hi')).toMatchObject({ progress: 2, tears: [] });
+  });
+});
