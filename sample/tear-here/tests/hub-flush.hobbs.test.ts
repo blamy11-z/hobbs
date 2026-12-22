@@ -86,3 +86,14 @@ describe('flushing with a store', () => {
     }
   });
 });
+
+describe('flushing with no store leaves nothing waiting', () => {
+  it('empties the list of parcels waiting to be saved, so a person without storage does not leave a backlog that grows with every letter', async () => {
+    const hub = new Hub(null);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'hi');
+    expect(hub.dirty.size).toBeGreaterThan(0);
+    await hub.flush();
+    expect(hub.dirty.size).toBe(0);
+  });
+});
