@@ -49,6 +49,16 @@ describe('removing a layer from a parcel', () => {
     expect(again?.layers.map((l) => l.id)).toEqual([keep.id]);
   });
 
+  it('saves the removal without waiting for a flush, so a note the sender took off does not come back when the recipient reopens the parcel', async () => {
+    const { hub, p, store, keep, drop } = await wrapped();
+    await hub.flush();
+    hub.removeLayer(p, drop.id, drop.editKey);
+    await new Promise((r) => setTimeout(r, 50));
+    const fresh = new Hub(store);
+    const again = await fresh.loadByOpen(p.openKey);
+    expect(again?.layers.map((l) => l.id)).toEqual([keep.id]);
+  });
+
   it('tells open wrap views about the removal, so the person watching stops seeing a note that was taken off', async () => {
     const { hub, p, drop } = await wrapped();
     const w = fakeSock();
