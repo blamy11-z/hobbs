@@ -63,3 +63,15 @@ describe('tear points sent in the wrong shape while a present is being opened', 
     });
   }
 });
+
+describe('stroke coordinates at the paper edges', () => {
+  it('pulls a coordinate past the top-left edge back to exactly -50, not -51, so strokes stay on the same part of the paper', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: [-51, -51, -100, -50] }] }).strokes).toEqual([{ c: 0, pts: [-50, -50, -50, -50] }]);
+  });
+  it('pulls a coordinate past the bottom-right edge back to exactly 1050, not 1051, so strokes stay on the same part of the paper', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: [1051, 1051, 1100, 1050] }] }).strokes).toEqual([{ c: 0, pts: [1050, 1050, 1050, 1050] }]);
+  });
+  it('keeps coordinates sitting exactly on either edge, so a stroke drawn to the paper border is not shortened', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: [-50, 1050, 1049, -49] }] }).strokes).toEqual([{ c: 0, pts: [-50, 1050, 1049, -49] }]);
+  });
+});
