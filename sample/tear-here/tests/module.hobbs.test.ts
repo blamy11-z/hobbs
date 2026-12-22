@@ -218,3 +218,49 @@ describe('ink and reaction limits', () => {
     expect(r.got.at(-1)).toEqual({ t: 'react', e: 3, by: 'Leo' });
   });
 });
+
+describe('stroke and tear point limits', () => {
+  const memStore = (): Store => {
+    const m = new Map<string, unknown>();
+    return { get: async (k) => structuredClone(m.get(k) ?? null), set: async (k, v) => void m.set(k, structuredClone(v)) };
+  };
+  const fakeSock = () => {
+    const got: any[] = [];
+    return { got, sock: { send: (s: string) => got.push(JSON.parse(s)), close() {} } };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it('keeps a stroke of exactly 1200 numbers whole, so a long pen line up to the limit is not cut short', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: Array(1200).fill(5) }] }).strokes[0].pts).toHaveLength(1200);
+  });
+
+  it('keeps at most 1200 numbers of a stroke of 1201 numbers, so one pen line cannot grow a paper past its point limit', () => {
+    const pts = cleanPaper({ strokes: [{ c: 0, pts: Array(1201).fill(5) }] }).strokes[0].pts;
+    expect(pts.length).toBeLessThanOrEqual(LIMITS.strokePoints);
+  });
+
+  it('stores at most 30000 tear numbers when one message carries 30001, so a layer cannot hold more tearing than the paper allows', async () => {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const r = fakeSock();
+    const rc = hub.connect(r.sock);
+    await hub.onMessage([...hub.conns][0], { t: 'hello', open: p.openKey });
+    rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: Array.from({ length: 30001 }, (_, i) => i) }));
+    await tick();
+    const stored = ((p.opening.tears[0] ?? []) as any[]).reduce((n: number, t: any) => n + t.pts.length, 0);
+    expect(stored).toBeLessThanOrEqual(LIMITS.tearPoints);
+  });
+});
+
+describe('published point limits', () => {
+  it('publishes a pen line limit of 1200 numbers, so whoever draws up to the published limit is not promised more line than a paper is meant to hold', () => {
+    expect(LIMITS.strokePoints).toBe(1200);
+  });
+
+  it('publishes a tear limit of 30000 numbers per layer, so whoever tears up to the published limit is not promised more tearing than a layer is meant to hold', () => {
+    expect(LIMITS.tearPoints).toBe(30000);
+  });
+});
