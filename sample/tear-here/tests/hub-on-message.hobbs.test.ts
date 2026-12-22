@@ -115,3 +115,42 @@ describe('hello reply to a joining client', () => {
     });
   });
 });
+
+describe('reactions from people not in a parcel', () => {
+  it('drops a reaction sent before joining, so a stranger cannot put a reaction into a parcel others are watching', async () => {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const stranger = fakeSock();
+    const other = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(stranger.sock);
+    hub.connect(other.sock);
+    const [wc, strangerConn] = [...hub.conns];
+    await hub.onMessage(wc, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await expect(hub.onMessage(strangerConn, { t: 'react', e: 1 })).resolves.toBeUndefined();
+    expect(w.got.some((m) => m.t === 'react')).toBe(false);
+    expect(other.got).toEqual([]);
+  });
+
+  it('drops a reaction from a link to a missing parcel, so a stranger with a dead link cannot react in a live parcel', async () => {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const stranger = fakeSock();
+    const other = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(stranger.sock);
+    hub.connect(other.sock);
+    const [wc, strangerConn] = [...hub.conns];
+    await hub.onMessage(wc, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage(strangerConn, { t: 'hello', open: 'nope' });
+    await expect(hub.onMessage(strangerConn, { t: 'react', e: 2 })).resolves.toBeUndefined();
+    expect(w.got.some((m) => m.t === 'react')).toBe(false);
+    expect(other.got).toEqual([]);
+  });
+});
