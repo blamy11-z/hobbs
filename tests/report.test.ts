@@ -88,12 +88,12 @@ describe('renderMarkdown', () => {
       { t: '2026-01-02T06:00:00.000Z', kind: 'shift.ended' as const },
     ];
     expect(renderMarkdown(buildReport(shift))).toContain(
-      '2026-01-01 22:00 to 2026-01-02 06:00 UTC, 8 h 0 min. 0 pull requests merged, models cost $1.25, no restart needed.',
+      '2026-01-01 22:00 to 2026-01-02 06:00 UTC, 8 h 0 min. 0 pull requests merged, the Writer cost $1.25, no restart needed.',
     );
     expect(renderMarkdown(buildReport(events))).not.toContain('no restart needed');
     expect(renderMarkdown(buildReport(shift))).not.toContain('nobody touched it');
-    expect(renderMarkdown(buildReport([written()]))).toContain('model cost not logged');
-    expect(renderMarkdown(buildReport([written(2), written()]))).toContain('models cost at least $2.00');
+    expect(renderMarkdown(buildReport([written()]))).toContain('the Writer\'s cost was not logged');
+    expect(renderMarkdown(buildReport([written(2), written()]))).toContain('the Writer cost at least $2.00');
   });
 
   it('asks for at most five things, open pull requests first', () => {

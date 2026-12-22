@@ -315,9 +315,9 @@ function times(data: Report): string {
 }
 
 function price(data: Report): string {
-  if (data.cost === undefined) return 'model cost not logged';
+  if (data.cost === undefined) return 'the Writer\'s cost was not logged';
   const amount = `$${data.cost.toFixed(2)}`;
-  return data.unpriced > 0 ? `models cost at least ${amount}` : `models cost ${amount}`;
+  return data.unpriced > 0 ? `the Writer cost at least ${amount}` : `the Writer cost ${amount}`;
 }
 
 function subtitle(data: Report): string {

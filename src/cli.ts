@@ -315,7 +315,9 @@ async function status(root: string): Promise<void> {
   const { caseId, step } = position(run, events);
   const where = caseId ? `case ${caseId} at ${step}` : step;
   print(hasEnded(events) ? 'the last shift has ended' : `a shift is unfinished: ${where}`);
-  print(`${data.tested} breaks tested, ${data.merged.length} cases merged, ${data.dropped.length} dropped, ${data.open.length} open`);
+  // A case whose breaks turned out to be caught was not given up.
+  const gaveUp = data.dropped.filter((value) => value.reason !== 'already caught').length;
+  print(`${data.tested} breaks tested, ${data.merged.length} cases merged, gave up on ${gaveUp}, ${data.open.length} open`);
   if (events.length > 0) print(`last event: ${events.at(-1)!.kind} at ${events.at(-1)!.t}`);
 }
 

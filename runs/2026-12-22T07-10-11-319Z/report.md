@@ -2,7 +2,7 @@ Good morning.
 
 I broke your code 441 times. Your tests noticed 263. Now they notice 368.
 
-2026-12-22 07:10 to 19:56 UTC, 12 h 45 min. 36 pull requests merged, models cost $1.80. The longest stretch without a restart was 8 h 31 min.
+2026-12-22 07:10 to 19:56 UTC, 12 h 45 min. 36 pull requests merged, the Writer cost $1.80. The longest stretch without a restart was 8 h 31 min.
 
 Worked 3 h 9 min, slept 9 h 21 min waiting for the model limit, was down 14 min 50 s.
 
