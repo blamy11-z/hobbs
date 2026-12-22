@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { closePullRequest, ensurePullRequest, mergePullRequest, pushBranch } from '../src/github.ts';
+import { closePullRequest, ensurePullRequest, mergePullRequest, pushBranch, updatePullRequest } from '../src/github.ts';
 import type { RunResult, Runner } from '../src/github.ts';
 
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
@@ -48,7 +48,7 @@ describe('pushBranch', () => {
 describe('ensurePullRequest', () => {
   it.each(['OPEN', 'MERGED'])('returns the existing %s pull request', async (state) => {
     const { run, calls } = script(json([pr(state)]));
-    expect(await ensurePullRequest('hobbs/a', 't', 'b', { run })).toMatchObject({ number: 7, state });
+    expect(await ensurePullRequest('hobbs/a', 't', 'b', { run })).toMatchObject({ number: 7, state, existed: true });
     expect(calls).toHaveLength(1);
   });
 
@@ -70,6 +70,20 @@ describe('ensurePullRequest', () => {
   it('throws when nothing was created', async () => {
     const { run } = script(json([]), fail('no commits'), json([]));
     await expect(ensurePullRequest('hobbs/a', 't', 'b', { run })).rejects.toThrow('no commits');
+  });
+});
+
+describe('updatePullRequest', () => {
+  it('replaces title and description, redacted', async () => {
+    const { run, calls, inputs } = script(ok());
+    await updatePullRequest(7, 't', 'seen at (Europe/Paris)', { run });
+    expect(calls).toEqual(['gh pr edit 7 --title t --body-file -']);
+    expect(inputs).toEqual(['seen at']);
+  });
+
+  it('throws when the edit fails', async () => {
+    const { run } = script(fail('no rights'));
+    await expect(updatePullRequest(7, 't', 'b', { run })).rejects.toThrow('no rights');
   });
 });
 

@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
+import { gitEnv, NETWORK_VARIABLES, SAFE_GIT } from './bench.ts';
 import { redact } from './log.ts';
+import { findProgram, pickEnv } from './programs.ts';
 
 export interface RunResult { code: number; stdout: string; stderr: string }
 export type Runner = (command: string, args: string[], options: { cwd: string; input?: string }) => Promise<RunResult>;
 export interface GitHubOptions { cwd?: string; base?: string; run?: Runner }
-export interface PullRequest { number: number; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED' }
+export interface PullRequest { number: number; url: string; state: 'OPEN' | 'MERGED' | 'CLOSED'; existed?: boolean }
 
 interface Details extends PullRequest { headRefName: string; isCrossRepository: boolean }
 
@@ -12,9 +14,12 @@ const FIELDS = 'number,url,state,headRefName,isCrossRepository';
 
 const spawnRunner: Runner = (command, args, { cwd, input }) =>
   new Promise((resolve, reject) => {
-    // Nobody is there at night to answer a password prompt.
-    const env = { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' };
-    const child = spawn(command, args, { cwd, env, shell: false, timeout: 120_000, windowsHide: true });
+    const isGit = command === 'git';
+    // gh needs its own sign-in variables, so it keeps our environment. Nobody is there at night to answer a prompt.
+    const env = isGit ? gitEnv(pickEnv(NETWORK_VARIABLES)) : { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' };
+    const child = spawn(findProgram(command), isGit ? [...SAFE_GIT, ...args] : args, {
+      cwd, env, shell: false, timeout: 120_000, windowsHide: true,
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
@@ -64,7 +69,7 @@ async function findPullRequest(branch: string, options: GitHubOptions): Promise<
 export async function ensurePullRequest(branch: string, title: string, body: string, options: GitHubOptions = {}): Promise<PullRequest> {
   checkBranch(branch);
   const existing = await findPullRequest(branch, options);
-  if (existing) return existing;
+  if (existing) return { ...existing, existed: true };
   const base = options.base ? ['--base', options.base] : [];
   const args = ['pr', 'create', '--head', branch, ...base, '--title', redact(title), '--body-file', '-'];
   const result = await call('gh', args, options, redact(body));
@@ -74,6 +79,11 @@ export async function ensurePullRequest(branch: string, title: string, body: str
   const created = await findPullRequest(branch, options);
   if (created) return created;
   throw failure('gh', args, result);
+}
+
+export async function updatePullRequest(number: number, title: string, body: string, options: GitHubOptions = {}): Promise<void> {
+  const args = ['pr', 'edit', String(number), '--title', redact(title), '--body-file', '-'];
+  await must('gh', args, options, redact(body));
 }
 
 async function view(number: number, options: GitHubOptions): Promise<Details> {

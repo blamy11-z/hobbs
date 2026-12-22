@@ -5,3 +5,7 @@ node_modules/
 .claude/
 *.log.tmp
 media/*.mp4
+# Working files of a run; its event log, readable log and reports stay in git.
+runs/*/checkpoints/
+runs/*/state.json
+runs/*/heartbeat

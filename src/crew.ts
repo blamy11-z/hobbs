@@ -1,0 +1,609 @@
+import {
+  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import {
+  AgentWorkflowRunner, OmegaRuntime, ProviderRegistry, ToolRegistry, agentStep, defineWorkflow, inputStep, outputStep, tool, toolStep,
+  workflowEdge,
+} from '@future-agi/omega-core';
+import type { AgentWorkflowCheckpoint, AgentWorkflowStreamEvent } from '@future-agi/omega-core';
+import ts from 'typescript';
+import { git, gitWith, openBench, ownsGitLink, type Bench, type RunTests } from './bench.ts';
+import { applyBreak, listBreaks } from './breaks.ts';
+import type { PullRequest } from './github.ts';
+import { redact, type Log } from './log.ts';
+import { prove, type Proof } from './proof.ts';
+import type { Gate, Issue } from './sonar.ts';
+import { TirionLimitError, tirionModel, type TirionOptions, type TirionResult } from './tirion.ts';
+import type { Break, Case, Config, EventKind, Verdict } from './types.ts';
+
+export interface GitHub {
+  // Returns a ref that names the newest base branch.
+  fetchBase(): Promise<string>;
+  pushBranch(branch: string): Promise<void>;
+  ensurePullRequest(branch: string, title: string, body: string): Promise<PullRequest>;
+  updatePullRequest(number: number, title: string, body: string): Promise<void>;
+  mergePullRequest(number: number): Promise<void>;
+  closePullRequest(number: number, comment: string): Promise<void>;
+}
+
+export interface Outside {
+  runTirion: (options: TirionOptions) => Promise<TirionResult>;
+  runTests: RunTests;
+  github: GitHub;
+  sonar: (project: string, pullRequest: number, headSha: string, timeoutMs: number) => Promise<Gate>;
+  clock: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
+export interface Crew {
+  root: string;
+  runDir: string;
+  config: Config;
+  outside: Outside;
+  log: Log;
+  print: (line: string) => void;
+  // The time by which the crew must stop waiting, so that the last sweep still fits.
+  deadline: () => number;
+  onStep?: (step: string, phase: 'start' | 'done') => void;
+}
+
+export type CaseResult = 'merged' | 'dropped' | 'open';
+
+interface Results {
+  judge?: { go: boolean };
+  prove?: Proof;
+  gate?: { status: Gate['status']; issues: Issue[] };
+  merge?: { merged: boolean };
+}
+
+export interface CaseState {
+  case: Case;
+  checked: boolean;
+  base: string;
+  attempt: number;
+  reasons: string[];
+  loses: string;
+  missing: string;
+  head?: string;
+  pr?: PullRequest;
+  writes: number;
+  timeouts: number;
+  step: string;
+  results: Results;
+  checkpoint?: AgentWorkflowCheckpoint;
+}
+
+export class Unreachable extends Error {}
+
+const MINUTE = 60_000;
+export const OUTSIDE_WAIT_MS = 5 * MINUTE;
+const UNKNOWN_RESET_MS = 15 * MINUTE;
+const WRITER_MS = 20 * MINUTE;
+const AUTHOR = { name: 'hobbs-crew', email: 'hobbs-crew@users.noreply.github.com' };
+const NETWORK = /ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|fetch failed|could not resolve|unable to access|error connecting|connection (?:refused|reset|timed out)|timed out|unreachable|network|HTTP 5\d\d|rate limit|could not read from remote/i;
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export async function outsideCall<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof Unreachable || !NETWORK.test(message(error))) throw error;
+    throw new Unreachable(message(error));
+  }
+}
+
+// Written beside and renamed over, so that a kill leaves either the old file or the new one.
+export function saveJson(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.tmp`;
+  const fd = openSync(temporary, 'w');
+  try {
+    writeFileSync(fd, redact(JSON.stringify(value)));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temporary, path);
+}
+
+export function loadJson<T>(path: string): T | undefined {
+  return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as T) : undefined;
+}
+
+const checkpointPath = (runDir: string, caseId: string) => join(runDir, 'checkpoints', `${caseId}.json`);
+
+export function loadCase(runDir: string, caseId: string): CaseState | undefined {
+  return loadJson<CaseState>(checkpointPath(runDir, caseId));
+}
+
+const save = (crew: Crew, state: CaseState) => saveJson(checkpointPath(crew.runDir, state.case.id), state);
+
+// A step repeated after a crash must not write its line a second time.
+function logOnce(crew: Crew, kind: EventKind, state: CaseState, data: Record<string, unknown> = {}): void {
+  const seen = crew.log.events.some((event) => event.kind === kind && event.caseId === state.case.id && event.attempt === state.attempt);
+  if (!seen) crew.log.append(kind, { caseId: state.case.id, attempt: state.attempt, ...data });
+}
+
+// Returns false when the deadline comes first and the caller should give up for now.
+export async function pause(crew: Crew, ms: number, reason: string, data: Record<string, unknown> = {}): Promise<boolean> {
+  const now = crew.outside.clock();
+  const wanted = now + ms;
+  const until = Math.min(wanted, crew.deadline());
+  if (until <= now) return false;
+  crew.log.append('wait', { ...data, reason, until: new Date(until).toISOString(), ms: until - now });
+  crew.print(`waiting ${Math.ceil((until - now) / MINUTE)} min: ${reason}`);
+  await crew.outside.sleep(until - now);
+  return until === wanted;
+}
+
+export async function latestBase(crew: Crew): Promise<string> {
+  let ref = crew.config.baseBranch;
+  for (let failures = 1; ; failures++) {
+    try {
+      ref = await outsideCall(() => crew.outside.github.fetchBase());
+      break;
+    } catch (error) {
+      if (!(error instanceof Unreachable)) break;
+      if (failures >= 2 && !(await pause(crew, OUTSIDE_WAIT_MS, 'GitHub unreachable'))) break;
+    }
+  }
+  return git(crew.root, 'rev-parse', '--verify', `${ref}^{commit}`).trim();
+}
+
+export async function tryBreak(crew: Crew, bench: Bench, testDir: string, b: Break): Promise<Verdict> {
+  const path = join(bench.dir, b.file);
+  const source = readFileSync(path, 'utf8');
+  try {
+    writeFileSync(path, applyBreak(source, b));
+    const run = await crew.outside.runTests(bench, testDir, crew.config.testTimeoutMs);
+    if (run.timedOut) return 'timeout';
+    if (run.failed.length > 0) return 'caught';
+    return run.ok ? 'missed' : 'invalid';
+  } finally {
+    writeFileSync(path, source);
+  }
+}
+
+export function testFileFor(testDir: string, fn: string): string {
+  const name = fn.replace(/([a-z0-9])([A-Z])/g, '$1-$2').split(/[^A-Za-z0-9]+/).filter(Boolean).join('-').toLowerCase();
+  return `${testDir}/${name || 'module'}.hobbs.test.ts`;
+}
+
+// The statement, or class member, that holds the break, with the line numbers the breaks refer to.
+export function functionSource(source: string, at: number): string {
+  const tree = ts.createSourceFile('source.ts', source, ts.ScriptTarget.Latest, true);
+  const holds = (node: ts.Node) => node.getStart(tree) <= at && at < node.end;
+  let node: ts.Node | undefined = tree.statements.find(holds);
+  if (node && ts.isClassDeclaration(node)) node = node.members.find(holds) ?? node;
+  const lineOf = (position: number) => tree.getLineAndCharacterOfPosition(position).line;
+  const first = node ? lineOf(node.getStart(tree)) : 0;
+  const last = node ? lineOf(node.end) : lineOf(source.length);
+  return source.split(/\r?\n/).slice(first, last + 1).map((line, index) => `${first + index + 1}| ${line}`).join('\n');
+}
+
+export const describeBreak = (b: Break) => `line ${b.line}: "${b.before}" becomes "${b.after}"`;
+
+export interface PromptInput {
+  case: Case;
+  source: string;
+  missing: string;
+  example: string;
+  reasons: string[];
+  sonarRules: string[];
+}
+
+export function writerPrompt(input: PromptInput): string {
+  const { case: c } = input;
+  const testFile = testFileFor(c.testDir, c.fn);
+  const sections = [
+    `The tests of this repository do not notice when ${c.fn} in ${c.file} is broken. Write the tests that would.`,
+    `The function:\n${input.source}`,
+    `Each of these changes, made one at a time, leaves every test green:\n${c.breaks.map(describeBreak).join('\n')}`,
+    `What no test checks:\n${input.missing}`,
+    input.example ? `Learn the style from the existing test file ${input.example}.` : '',
+    `The only file you may create or edit is ${testFile}. If it exists, append to it. Change nothing else, and do not commit.`,
+    [
+      'Rules:',
+      '- Test behavior through exported functions.',
+      '- Do not read source files.',
+      '- No .only and no .skip.',
+      '- No snapshot tests.',
+      '- Each test name says what a person would lose if it broke.',
+      '- No comments about mutation testing.',
+      '- Run the tests before you finish.',
+    ].join('\n'),
+    input.sonarRules.length > 0 ? `SonarQube turned earlier pull requests red for these. Do not repeat them:\n${input.sonarRules.map((rule) => `- ${rule}`).join('\n')}` : '',
+    input.reasons.length > 0 ? `Your last attempt was rejected:\n${input.reasons.map((reason) => `- ${reason}`).join('\n')}` : '',
+  ];
+  return sections.filter(Boolean).join('\n\n');
+}
+
+function sonarRules(crew: Crew): string[] {
+  const red = crew.log.events.filter((event) => event.kind === 'case.gate' && event.status === 'ERROR');
+  return [...new Set(red.flatMap((event) => (event.issues as Issue[]).map((issue) => `${issue.rule}: ${issue.message}`)))];
+}
+
+export function pullRequestTitle(loses: string, fn: string): string {
+  const phrase = loses.replace(/\s+/g, ' ').trim().replace(/^notice when /i, '').replace(/\.$/, '') || `${fn} stops working`;
+  const title = `Notice when ${phrase}`;
+  if (title.length <= 70) return title;
+  const cut = title.slice(0, 71);
+  return cut.slice(0, cut.lastIndexOf(' ')).trimEnd();
+}
+
+const cell = (text: string) => `\`${text.replace(/\s+/g, ' ').replaceAll('`', "'").replaceAll('|', '\\|') || ' '}\``;
+
+export function pullRequestBody(c: Case, catches: string[]): string {
+  const rows = c.breaks.map((b) => `| ${b.line} | ${cell(b.before)} | ${cell(b.after)} | ${catches.includes(b.id) ? 'yes' : 'no'} |`);
+  return [
+    `Hobbs changed \`${c.fn}\` in \`${c.file}\` one line at a time, and the tests stayed green. This adds tests only.`,
+    ['| line | was | became | now caught |', '| --- | --- | --- | --- |', ...rows].join('\n'),
+    'How it was proved: the test folder passed three times in a row on the real code, and for every row marked "yes" a new test failed with that change applied.',
+    'SonarQube decides: this is merged only if its quality gate passes.',
+  ].join('\n\n');
+}
+
+export function parseVerdict(answer: string, breaks: Break[]): { judgments: { id: string; real: boolean; missing: string }[]; loses: string } {
+  let data: { breaks?: unknown; loses?: unknown } = {};
+  try {
+    data = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)) as typeof data;
+  } catch {
+    // An unreadable answer dismisses nothing: the proof still decides what counts.
+  }
+  const list = (Array.isArray(data.breaks) ? data.breaks : []) as { id?: unknown; real?: unknown; missing?: unknown }[];
+  const judgments = breaks.map((b) => {
+    const found = list.find((item) => item?.id === b.id);
+    const missing = typeof found?.missing === 'string' ? found.missing : `Nothing checks ${describeBreak(b)}.`;
+    return { id: b.id, real: found?.real !== false, missing };
+  });
+  return { judgments, loses: typeof data.loses === 'string' ? data.loses : '' };
+}
+
+function inspectorPrompt(crew: Crew, state: CaseState): string {
+  const c = state.case;
+  const source = git(crew.root, 'show', `${state.base}:${c.file}`);
+  const breaks = c.breaks.map((b) => `${b.id} ${describeBreak(b)}`).join('\n');
+  return [
+    `The tests stay green when ${c.fn} in ${c.file} is changed in these ways, one at a time.`,
+    functionSource(source, c.breaks[0]!.start),
+    breaks,
+    'For each change decide whether it alters behavior a caller could observe, and describe the missing behavior in plain words.',
+    'Answer with JSON only: {"breaks":[{"id":"...","real":true,"missing":"..."}],"loses":"what a person would lose, completing the sentence: Notice when ..."}',
+  ].join('\n\n');
+}
+
+function judge(crew: Crew, state: CaseState, answer: string): { go: boolean } {
+  const { judgments, loses } = parseVerdict(answer, state.case.breaks);
+  const harmless = judgments.filter((item) => !item.real).map((item) => item.id);
+  logOnce(crew, 'case.judged', state, { judgments, harmless });
+  state.case.breaks = state.case.breaks.filter((b) => !harmless.includes(b.id));
+  state.loses = loses;
+  state.missing = judgments.filter((item) => item.real).map((item) => item.missing).join('\n');
+  state.results.judge = { go: state.case.breaks.length > 0 };
+  return state.results.judge;
+}
+
+const sessionsFile = (crew: Crew) => join(crew.root, '.hobbs', 'tirion-sessions.json');
+
+export function removeBench(root: string, dir: string): void {
+  try {
+    const link = join(dir, 'node_modules');
+    // Unlinked first so that nothing ever walks into the real node_modules.
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
+    git(root, 'worktree', 'remove', '--force', dir);
+  } catch {
+    // A leftover scratch folder is reset before it is ever used again.
+  }
+}
+
+// One commit by the crew on top of the base, whatever the Writer did with git.
+function commitAll(crew: Crew, bench: Bench, title: string): string {
+  // A rewritten .git file could make git run programs of the Writer's choosing.
+  if (!ownsGitLink(crew.root, bench.dir)) throw new Error('the Writer changed .git');
+  git(bench.dir, 'reset', '--soft', bench.base);
+  git(bench.dir, 'add', '-A');
+  git(bench.dir, 'reset', '-q', '--', 'node_modules');
+  if (git(bench.dir, 'diff', '--cached', '--name-only').trim() === '') return bench.base;
+  const date = `@${Math.floor(crew.outside.clock() / 1000)} +0000`;
+  const env = {
+    GIT_AUTHOR_NAME: AUTHOR.name, GIT_AUTHOR_EMAIL: AUTHOR.email, GIT_AUTHOR_DATE: date,
+    GIT_COMMITTER_NAME: AUTHOR.name, GIT_COMMITTER_EMAIL: AUTHOR.email, GIT_COMMITTER_DATE: date,
+  };
+  gitWith(env, bench.dir, '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', title);
+  return git(bench.dir, 'rev-parse', 'HEAD').trim();
+}
+
+function exampleTest(dir: string, testDir: string): string {
+  const files = readdirSync(join(dir, testDir), { recursive: true, encoding: 'utf8' }).map((file) => file.replaceAll('\\', '/')).sort();
+  const found = files.find((file) => /\.test\.[tj]sx?$/.test(file) && !file.endsWith('.hobbs.test.ts'));
+  return found ? `${testDir}/${found}` : '';
+}
+
+// The test of the last attempt, so the Writer improves it instead of starting over.
+function carryOver(crew: Crew, state: CaseState, bench: Bench): void {
+  if (!state.head) return;
+  const file = testFileFor(state.case.testDir, state.case.fn);
+  try {
+    const previous = git(crew.root, 'show', `${state.head}:${file}`);
+    mkdirSync(dirname(join(bench.dir, file)), { recursive: true });
+    writeFileSync(join(bench.dir, file), previous);
+  } catch {
+    // The last attempt wrote no such file.
+  }
+}
+
+const branchOf = (state: CaseState) => `hobbs/${state.case.id}`;
+
+async function write(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
+  state.writes += 1;
+  save(crew, state);
+  // A new folder each time: a Writer orphaned by a kill may still be typing in the old one.
+  const bench = await openBench(crew.root, `write-${state.case.id}-${state.writes}`, state.base);
+  try {
+    carryOver(crew, state, bench);
+    const c = state.case;
+    const prompt = writerPrompt({
+      case: c,
+      source: functionSource(readFileSync(join(bench.dir, c.file), 'utf8'), c.breaks[0]!.start),
+      missing: state.missing,
+      example: exampleTest(bench.dir, c.testDir),
+      reasons: state.reasons,
+      sonarRules: sonarRules(crew),
+    });
+    const left = crew.deadline() - crew.outside.clock();
+    const { writerModels } = crew.config;
+    const model = writerModels[Math.min(state.attempt, writerModels.length) - 1]!;
+    const result = await crew.outside.runTirion({
+      cwd: bench.dir, prompt, model, access: 'auto', sessionsFile: sessionsFile(crew),
+      timeoutMs: Math.max(5 * MINUTE, Math.min(WRITER_MS, left)),
+    });
+    if (result.limit) throw new TirionLimitError(result.limit.resetsAt);
+    if (!result.ok) throw new Error(`the Writer failed: ${result.text.slice(0, 300)}`);
+    state.head = commitAll(crew, bench, pullRequestTitle(state.loses, c.fn));
+    git(crew.root, 'update-ref', `refs/heads/${branchOf(state)}`, state.head);
+    logOnce(crew, 'case.written', state, { model, sessionId: result.sessionId, costUsd: result.costUsd, ms: result.ms });
+    return { ok: true };
+  } finally {
+    removeBench(crew.root, bench.dir);
+  }
+}
+
+async function proveStep(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
+  const bench = await openBench(crew.root, 'prover', state.head!);
+  // The reset already removed any break a crash left, so the saved copy of the old source must not come back.
+  rmSync(`${bench.dir}.restore.json`, { force: true });
+  const proof = await prove({ ...bench, base: state.base }, state.case, crew.outside.runTests, crew.config.testTimeoutMs);
+  state.results.prove = proof;
+  logOnce(crew, 'case.proved', state, { ok: proof.ok, catches: proof.catches, reasons: proof.reasons });
+  return { ok: proof.ok };
+}
+
+async function openPullRequest(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
+  const { github } = crew.outside;
+  const title = pullRequestTitle(state.loses, state.case.fn);
+  await outsideCall(() => github.pushBranch(branchOf(state)));
+  const body = pullRequestBody(state.case, state.results.prove!.catches);
+  const pr = await outsideCall(() => github.ensurePullRequest(branchOf(state), title, body));
+  // An earlier attempt's description would show an outdated table.
+  if (pr.existed && pr.state === 'OPEN') await outsideCall(() => github.updatePullRequest(pr.number, title, body));
+  state.pr = pr;
+  logOnce(crew, 'case.pr', state, { number: state.pr.number, url: state.pr.url });
+  return { ok: true };
+}
+
+async function gate(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
+  const { sonarProject, gateTimeoutMs } = crew.config;
+  const found = await outsideCall(() => crew.outside.sonar(sonarProject, state.pr!.number, state.head!, gateTimeoutMs));
+  if (found.status === 'TIMEOUT') {
+    state.timeouts += 1;
+    save(crew, state);
+    if (state.timeouts >= 3) throw new Error('SonarQube never judged this pull request');
+    throw new Unreachable('SonarQube did not answer in time');
+  }
+  state.results.gate = { status: found.status, issues: found.issues };
+  logOnce(crew, 'case.gate', state, { status: found.status, issues: found.issues, sonarUrl: found.url });
+  return { ok: found.status === 'OK' };
+}
+
+async function merge(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
+  await outsideCall(() => crew.outside.github.mergePullRequest(state.pr!.number));
+  state.results.merge = { merged: true };
+  logOnce(crew, 'case.merged', state, { url: state.pr!.url });
+  return { ok: true };
+}
+
+const passed = (source: string, target: string, path: string) => workflowEdge(source, target, { condition: { path, equals: true } });
+const otherwise = (source: string) => workflowEdge(source, 'final', { kind: 'fallback' });
+
+// One workflow per attempt; only the first one asks the Inspector.
+function workflowFor(crew: Crew, state: CaseState, spec: Parameters<typeof agentStep>[1], keep: (error: unknown) => void) {
+  const step = (name: string, run: (answer: string) => Promise<object> | object, args: Record<string, string> = {}) => {
+    const made = tool({
+      name,
+      description: name,
+      inputSchema: args.answer ? { answer: 'string' } : {},
+      execute: async (input: { answer?: string }) => {
+        try {
+          return (await run(input.answer ?? '')) as never;
+        } catch (error) {
+          // Omega keeps only the text of a failure; the crew needs to know what kind it was.
+          keep(error);
+          throw error;
+        }
+      },
+    });
+    return { made, node: toolStep(name, made, { arguments: args }) };
+  };
+  const inspected = state.attempt === 1;
+  const work = [
+    step('write', () => write(crew, state)),
+    step('prove', () => proveStep(crew, state)),
+    step('open_pr', () => openPullRequest(crew, state)),
+    step('gate', () => gate(crew, state)),
+    step('merge', () => merge(crew, state)),
+  ];
+  const first = inspected ? [step('judge', (answer) => judge(crew, state, answer), { answer: '{{nodes.inspect.content}}' })] : [];
+  const inspect = inspected ? [agentStep('inspect', spec, { input: '{{input.prompt}}' })] : [];
+  const entry = inspected
+    ? [workflowEdge('input', 'inspect'), workflowEdge('inspect', 'judge'), passed('judge', 'write', 'output.content.go'), otherwise('judge')]
+    : [workflowEdge('input', 'write')];
+  const flow = defineWorkflow({
+    id: 'hobbs-case',
+    name: 'Hobbs case',
+    outputNodeId: 'final',
+    steps: [inputStep(), ...inspect, ...[...first, ...work].map((item) => item.node), outputStep('final', { input: 'done' })],
+    edges: [
+      ...entry,
+      workflowEdge('write', 'prove'),
+      passed('prove', 'open_pr', 'output.content.ok'), otherwise('prove'),
+      workflowEdge('open_pr', 'gate'),
+      passed('gate', 'merge', 'output.content.ok'), otherwise('gate'),
+      workflowEdge('merge', 'final'),
+    ],
+  });
+  return { flow, tools: [...first, ...work].map((item) => item.made) };
+}
+
+const HIDDEN = new Set(['input', 'judge', 'final']);
+
+async function runAttempt(crew: Crew, state: CaseState, progress: () => void): Promise<void> {
+  // Every step is saved; only the bookkeeping after the last one can still be owed.
+  if (state.checkpoint && state.checkpoint.nextNodeIds.length === 0) return;
+  let failure: unknown;
+  const keep = (error: unknown) => { failure = error; };
+  const model = tirionModel(crew.config.inspectorModel, {
+    cwd: crew.root,
+    timeoutMs: 5 * MINUTE,
+    run: async (options) => {
+      const result = await crew.outside.runTirion({ ...options, sessionsFile: sessionsFile(crew) });
+      if (result.limit) keep(new TirionLimitError(result.limit.resetsAt));
+      else if (!result.ok) keep(new Error(`the Inspector failed: ${result.text.slice(0, 300)}`));
+      return result;
+    },
+  });
+  const spec = { id: 'inspector', name: 'Inspector', instructions: 'You judge whether a code change alters behavior. Edit nothing.', model: model.id, tools: [] };
+  const { flow, tools } = workflowFor(crew, state, spec, keep);
+  const registry = new ToolRegistry();
+  for (const made of tools) registry.register(made);
+  const runner = new AgentWorkflowRunner({
+    runtime: new OmegaRuntime({ tools: registry, providers: new ProviderRegistry().register(model) }),
+    agents: [spec],
+    journal: false,
+    onEvent: (event: AgentWorkflowStreamEvent) => {
+      if (event.kind !== 'workflow.step.started' || HIDDEN.has(event.nodeId!)) return;
+      state.step = event.nodeId!;
+      save(crew, state);
+      crew.onStep?.(`${state.case.id} ${state.attempt} ${event.nodeId}`, 'start');
+      crew.print(`case ${state.case.id}: ${event.nodeId} (attempt ${state.attempt})`);
+    },
+    onCheckpoint: (checkpoint) => {
+      if (checkpoint.phase === 'failed') return;
+      const before = new Set(state.checkpoint?.completedNodeIds);
+      state.checkpoint = checkpoint;
+      save(crew, state);
+      for (const node of checkpoint.completedNodeIds) {
+        if (!before.has(node) && !HIDDEN.has(node)) crew.onStep?.(`${state.case.id} ${state.attempt} ${node}`, 'done');
+      }
+      progress();
+    },
+  });
+  const input = { input: { prompt: state.attempt === 1 ? inspectorPrompt(crew, state) : '' } };
+  const done = state.checkpoint
+    ? await runner.resume(flow.workflow, input, { checkpoint: state.checkpoint, allowGraphChange: true })
+    : await runner.run(flow.workflow, input);
+  if (done.status !== 'succeeded') throw failure ?? new Error(`the workflow ${done.status}: ${JSON.stringify(done.output)}`);
+}
+
+function rejection(results: Results): string[] {
+  if (results.gate) return results.gate.issues.map((issue) => `SonarQube ${issue.rule} at ${issue.file}:${issue.line}: ${issue.message}`);
+  return results.prove?.reasons ?? ['the attempt produced no proof'];
+}
+
+async function drop(crew: Crew, state: CaseState, reason: string): Promise<CaseResult> {
+  if (state.pr) {
+    try {
+      await crew.outside.github.closePullRequest(state.pr.number, `Hobbs gave up on this case: ${reason}`);
+    } catch (error) {
+      crew.print(`could not close pull request ${state.pr.number}: ${redact(message(error))}`);
+    }
+  }
+  logOnce(crew, 'case.dropped', state, { reason: redact(reason) });
+  crew.print(`case ${state.case.id} dropped: ${redact(reason)}`);
+  return 'dropped';
+}
+
+// Tests the case again on the newest code: an earlier test may already catch its breaks.
+async function recheck(crew: Crew, state: CaseState): Promise<string | undefined> {
+  state.base = await latestBase(crew);
+  const bench = await openBench(crew.root, 'prover', state.base);
+  const path = join(bench.dir, state.case.file);
+  const now = existsSync(path) ? listBreaks(state.case.file, readFileSync(path, 'utf8')) : [];
+  const same = now.filter((b) => state.case.breaks.some((old) => old.id === b.id));
+  if (same.length === 0) return 'the code changed';
+  const missed: Break[] = [];
+  for (const b of same) {
+    if ((await tryBreak(crew, bench, state.case.testDir, b)) === 'missed') missed.push(b);
+  }
+  if (missed.length === 0) return 'already caught';
+  state.case.breaks = missed;
+  state.checked = true;
+  save(crew, state);
+  return undefined;
+}
+
+async function advance(crew: Crew, state: CaseState, progress: () => void): Promise<CaseResult> {
+  if (!state.checked) {
+    const reason = await recheck(crew, state);
+    if (reason) return drop(crew, state, reason);
+  }
+  for (;;) {
+    await runAttempt(crew, state, progress);
+    const { judge: judged, merge: merged } = state.results;
+    if (merged) {
+      logOnce(crew, 'case.merged', state, { url: state.pr!.url });
+      return 'merged';
+    }
+    if (judged && !judged.go) return drop(crew, state, 'every break was judged harmless');
+    const reasons = rejection(state.results);
+    if (state.attempt >= crew.config.maxAttempts) return drop(crew, state, reasons.join('; '));
+    Object.assign(state, { attempt: state.attempt + 1, reasons, results: {}, checkpoint: undefined, step: 'write' });
+    save(crew, state);
+  }
+}
+
+function newState(c: Case): CaseState {
+  return {
+    case: structuredClone(c), checked: false, base: '', attempt: 1, reasons: [], loses: '', missing: '',
+    writes: 0, timeouts: 0, step: 'recheck', results: {},
+  };
+}
+
+async function waitForReset(crew: Crew, state: CaseState, error: TirionLimitError): Promise<boolean> {
+  const reset = Date.parse(error.resetsAt ?? '') - crew.outside.clock();
+  const ms = Number.isNaN(reset) ? UNKNOWN_RESET_MS : Math.max(MINUTE, reset);
+  return pause(crew, ms, 'model limit', { caseId: state.case.id, resetsAt: error.resetsAt });
+}
+
+export async function runCase(crew: Crew, c: Case): Promise<CaseResult> {
+  const state = loadCase(crew.runDir, c.id) ?? newState(c);
+  save(crew, state);
+  let unreachable = 0;
+  const progress = () => { unreachable = 0; };
+  for (;;) {
+    try {
+      return await advance(crew, state, progress);
+    } catch (error) {
+      if (error instanceof TirionLimitError) {
+        if (!(await waitForReset(crew, state, error))) return 'open';
+      } else if (error instanceof Unreachable) {
+        unreachable += 1;
+        const data = { caseId: state.case.id, error: message(error).slice(0, 200) };
+        if (unreachable >= 2 && !(await pause(crew, OUTSIDE_WAIT_MS, 'GitHub or SonarQube unreachable', data))) return 'open';
+      } else {
+        return drop(crew, state, message(error));
+      }
+    }
+  }
+}

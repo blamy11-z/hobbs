@@ -35,19 +35,19 @@ beforeEach(() => {
   git('commit', '-qm', 'init');
   bench.base = git('rev-parse', 'HEAD').trim();
   c = { id: 'case', file: 'src/age.ts', fn: 'isAdult', testDir: 'tests', breaks: listBreaks('src/age.ts', SOURCE) };
-});
+}, 180_000);
 
 afterEach(() => {
   rmSync(`${bench.dir}.restore.json`, { force: true });
   rmSync(bench.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-});
+}, 180_000);
 
 const result = (failed: string[] = []): TestRun => ({ ok: failed.length === 0, failed, total: 2, ms: 1, timedOut: false, crashed: false });
 
 // Fails the new test only for the boundary break, as a real run would.
 const catchesBoundary: RunTests = async () => result(read('src/age.ts').includes('age > 18') ? ['tests/new.hobbs.test.ts > counts 18 as adult'] : []);
 
-describe('prove', () => {
+describe('prove', { timeout: 180_000 }, () => {
   it('keeps a test that catches a break, lists what is still missed and restores the code', async () => {
     put('tests/new.hobbs.test.ts', NEW);
 

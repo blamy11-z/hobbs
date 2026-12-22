@@ -1,0 +1,167 @@
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { git } from '../src/bench.ts';
+import { listBreaks } from '../src/breaks.ts';
+import { functionSource, pullRequestTitle, runCase, testFileFor, type Crew } from '../src/crew.ts';
+import { openLog } from '../src/log.ts';
+import type { Case } from '../src/types.ts';
+import { CONFIG, FILE, SOURCE, WRITTEN, makeWorld, type World } from './world.ts';
+
+let world: World;
+let crew: Crew;
+let c: Case;
+
+beforeEach(() => {
+  world = makeWorld();
+  const runDir = join(world.root, 'runs', 'one');
+  const { outside } = world;
+  crew = {
+    root: world.root, runDir, config: CONFIG, outside, print: () => {},
+    log: openLog(runDir, () => new Date(outside.clock())),
+    deadline: () => Date.parse('2030-01-01T05:00:00Z'),
+  };
+  const breaks = listBreaks(FILE, SOURCE).filter((b) => b.op !== 'return');
+  c = { id: '3f2a', file: FILE, fn: 'canVote', testDir: 'tests', breaks };
+});
+
+afterEach(() => world.remove());
+
+const kinds = () => crew.log.events.map((event) => event.kind);
+
+describe('runCase', () => {
+  it('writes, proves, opens a pull request and merges it, committing as the crew in UTC', async () => {
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(kinds()).toEqual(['case.judged', 'case.written', 'case.proved', 'case.pr', 'case.gate', 'case.merged']);
+    const [prompt] = world.writer;
+    expect(prompt).toContain('line 2: ">=" becomes ">"');
+    expect(prompt).toContain('2|   return age >= 18;');
+    expect(prompt).toContain('tests/vote.test.ts');
+    expect(prompt).toContain('The only file you may create or edit is tests/can-vote.hobbs.test.ts');
+    expect(world.pulls[0]).toMatchObject({ branch: 'hobbs/3f2a', title: 'Notice when an 18 year old cannot vote' });
+    expect(world.pulls[0]?.body).toContain('| 2 | `>=` | `>` | yes |');
+    expect(world.pulls[0]?.body).toContain('SonarQube decides');
+    const author = git(world.root, 'log', '-1', '--format=%an <%ae> %ad %cd', '--date=iso', 'hobbs/3f2a');
+    expect(author).toContain('hobbs-crew <hobbs-crew@users.noreply.github.com>');
+    expect(author.match(/\+0000/g)).toHaveLength(2);
+  }, 60_000);
+
+  it('sends a red gate back to the Writer with the finding, without asking the Inspector again', async () => {
+    world.gates.push({ status: 'ERROR', url: 'u', issues: [{ rule: 'ts:S1', message: 'do not repeat', file: 't', line: 1 }] });
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(world.inspector).toHaveLength(1);
+    expect(world.writer).toHaveLength(2);
+    expect(world.writer[1]).toContain('ts:S1: do not repeat');
+    expect(world.writer[1]).toContain('Your last attempt was rejected');
+    // The second attempt found the pull request of the first and rewrote its description.
+    expect(world.edits).toEqual([1]);
+  }, 60_000);
+
+  it('starts with the first writer model, then stays on the last, and logs which wrote', async () => {
+    crew.config = { ...CONFIG, maxAttempts: 3 };
+    world.gates.push(...[1, 2, 3].map(() => ({ status: 'ERROR' as const, url: 'u', issues: [] })));
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(world.writerModels).toEqual(['writer', 'strong-writer', 'strong-writer']);
+    const written = crew.log.events.filter((event) => event.kind === 'case.written');
+    expect(written.map((event) => event.model)).toEqual(world.writerModels);
+  }, 180_000);
+
+  it('refuses to commit in a worktree whose .git file was rewritten', async () => {
+    const { runTirion } = world.outside;
+    world.outside.runTirion = async (options) => {
+      const result = await runTirion(options);
+      if (options.model !== CONFIG.inspectorModel) {
+        // Git marks the file hidden, and Windows refuses to overwrite a hidden file in place.
+        rmSync(join(options.cwd, '.git'));
+        writeFileSync(join(options.cwd, '.git'), 'gitdir: fake\n');
+      }
+      return result;
+    };
+    const head = git(world.root, 'rev-parse', 'HEAD');
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(crew.log.events.at(-1)).toMatchObject({ kind: 'case.dropped', reason: 'the Writer changed .git' });
+    expect(git(world.root, 'for-each-ref', 'refs/heads/hobbs')).toBe('');
+    expect(git(world.root, 'rev-parse', 'HEAD')).toBe(head);
+    expect(world.pulls).toEqual([]);
+  }, 60_000);
+
+  it('gives up after the last attempt and says why', async () => {
+    world.writes.push('nothing', 'nothing');
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(crew.log.events.at(-1)).toMatchObject({ kind: 'case.dropped', reason: 'no test was added' });
+    expect(world.pulls).toEqual([]);
+  }, 60_000);
+
+  it('waits for the reset of a usage limit and repeats the step', async () => {
+    world.writes.push({ ok: false, text: '', sessionId: 's', costUsd: 0, ms: 1, limit: { resetsAt: '2030-01-01T00:40:00.000Z' } });
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(world.sleeps).toEqual([40 * 60_000]);
+    expect(crew.log.events.find((event) => event.kind === 'wait')).toMatchObject({ reason: 'model limit' });
+    expect(world.inspector).toHaveLength(1);
+  }, 60_000);
+
+  it('waits 15 minutes when the reset time is unknown', async () => {
+    world.writes.push({ ok: false, text: '', sessionId: 's', costUsd: 0, ms: 1, limit: {} });
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(world.sleeps).toEqual([15 * 60_000]);
+  }, 60_000);
+
+  it('waits 5 minutes after two outside errors in a row and does not write again', async () => {
+    world.gates.push(new Error('fetch failed'), new Error('fetch failed'));
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(world.sleeps).toEqual([5 * 60_000]);
+    expect(world.writer).toHaveLength(1);
+  }, 60_000);
+
+  it('ends after the inspection when every break is harmless', async () => {
+    world.inspection = JSON.stringify({ breaks: c.breaks.map((b) => ({ id: b.id, real: false })) });
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(world.writer).toEqual([]);
+    expect(crew.log.events.at(-1)?.reason).toContain('harmless');
+  }, 60_000);
+
+  it('asks no model when an earlier test already catches the breaks', async () => {
+    world.put('tests/can-vote.hobbs.test.ts', WRITTEN);
+    world.commit('earlier test');
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(crew.log.events).toMatchObject([{ kind: 'case.dropped', reason: 'already caught' }]);
+    expect([...world.inspector, ...world.writer]).toEqual([]);
+  }, 60_000);
+});
+
+describe('names and texts', () => {
+  it('names the test file after the function', () => {
+    expect(testFileFor('tests', 'Hub.create')).toBe('tests/hub-create.hobbs.test.ts');
+    expect(testFileFor('tests', 'cleanPaper')).toBe('tests/clean-paper.hobbs.test.ts');
+    expect(testFileFor('tests', '(module)')).toBe('tests/module.hobbs.test.ts');
+  });
+
+  it('keeps a title within 70 characters and whole words', () => {
+    const title = pullRequestTitle('Notice when a person who wrapped a layer can no longer change the note they wrote on it.', 'f');
+    expect(title).toBe('Notice when a person who wrapped a layer can no longer change the note');
+  });
+
+  it('shows the method that holds a break, not the whole class', () => {
+    const source = 'class A {\n  one() { return 1; }\n  two() { return 2; }\n}\n';
+    expect(functionSource(source, source.indexOf('2;'))).toBe('3|   two() { return 2; }');
+  });
+});

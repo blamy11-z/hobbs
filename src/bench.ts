@@ -17,14 +17,29 @@ interface Report {
 
 // Nothing can exist below a regular file, so git finds no hooks there.
 const NO_HOOKS = join(fileURLToPath(import.meta.url), 'no-hooks');
-const SAFE_GIT = ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false'];
+export const SAFE_GIT: readonly string[] = ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false'];
+
+// Only the calls that reach the remote add these: what signing in and getting through a proxy need.
+export const NETWORK_VARIABLES: readonly string[] = [
+  'SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'XDG_CONFIG_HOME', 'GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN',
+];
+
+export function gitEnv(extra: Record<string, string> = {}): Record<string, string> {
+  // Nobody is there at night to answer a password prompt.
+  return { ...pickEnv(SYSTEM_VARIABLES), GIT_TERMINAL_PROMPT: '0', ...extra };
+}
+
+export function gitWith(extra: Record<string, string>, cwd: string, ...args: string[]): string {
+  const done = spawnSync(findProgram('git'), [...SAFE_GIT, ...args], {
+    cwd, env: gitEnv(extra), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true,
+  });
+  if (done.status !== 0) throw new Error(`git ${args.find((arg, i) => arg !== '-c' && args[i - 1] !== '-c')} failed: ${done.stderr || done.error?.message}`);
+  return done.stdout;
+}
 
 export function git(cwd: string, ...args: string[]): string {
-  const done = spawnSync(findProgram('git'), [...SAFE_GIT, ...args], {
-    cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true,
-  });
-  if (done.status !== 0) throw new Error(`git ${args[0]} failed: ${done.stderr || done.error?.message}`);
-  return done.stdout;
+  return gitWith({}, cwd, ...args);
 }
 
 export function killTree(pid: number): void {

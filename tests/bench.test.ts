@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { openBench, runTests } from '../src/bench.ts';
+import { gitWith, openBench, runTests } from '../src/bench.ts';
 
 let root = '';
 
@@ -31,6 +31,18 @@ afterAll(() => {
   rmSync(join(root, '.hobbs', 'worktrees', 'a', 'node_modules'), { force: true });
   rmSync(join(root, 'node_modules'), { force: true });
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+describe('gitWith', () => {
+  it('hands git the extra variables and none of our secrets', () => {
+    process.env.HOBBS_MADE_UP_SECRET = 'do-not-pass';
+    try {
+      const out = gitWith({ HOBBS_EXTRA: 'given' }, root, '-c', 'alias.leak=!echo "$HOBBS_EXTRA/$HOBBS_MADE_UP_SECRET"', 'leak');
+      expect(out.trim()).toBe('given/');
+    } finally {
+      delete process.env.HOBBS_MADE_UP_SECRET;
+    }
+  });
 });
 
 describe('openBench', () => {

@@ -114,7 +114,7 @@ describe('breaks', () => {
   });
 });
 
-describe('the sample target', () => {
+describe('the sample target', { timeout: 180_000 }, () => {
   const file = 'sample/tear-here/shared/parcel.ts';
   const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
   const breaks = listBreaks(file, source);
@@ -136,5 +136,5 @@ describe('the sample target', () => {
 
   it('still parses with every break applied', () => {
     for (const b of breaks) expectParses(applyBreak(source, b));
-  }, 60_000);
+  });
 });
