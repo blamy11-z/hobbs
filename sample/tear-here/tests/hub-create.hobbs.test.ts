@@ -54,3 +54,32 @@ describe('parcel creation names', () => {
     expect(r.data.error).toBe('Add your name.');
   });
 });
+
+describe('parcel id and key lengths', () => {
+  it('gives every new parcel a 10-character id, so the link a sender shares is the length every stored link was made with', async () => {
+    const hub = new Hub(null);
+    const p = await hub.create('Mom', 'Anna');
+    expect(p.id).toHaveLength(10);
+  });
+
+  it('hands the sender a 16-character owner key from the API, so the key that lets them change or send their parcel is the one they were given', async () => {
+    const hub = new Hub(null);
+    const r = await postParcel(hub, { to: 'Mom', from: 'Anna' });
+    expect(r.status).toBe(201);
+    expect(r.data.ownerKey).toHaveLength(16);
+  });
+
+  it('gives every new parcel a 12-character open key, so the link the recipient opens with is the length the opening page looks up', async () => {
+    const hub = new Hub(null);
+    const p = await hub.create('Mom', 'Anna');
+    expect(p.openKey).toHaveLength(12);
+  });
+
+  it('shows the owner a 12-character open key through the API, so the link they share with the recipient is the one that opens the parcel', async () => {
+    const hub = new Hub(null);
+    const { id, ownerKey } = (await postParcel(hub, { to: 'Mom', from: 'Anna' })).data;
+    const r = await handleApi(hub, new Request(`http://x/api/parcels/${id}?owner=${ownerKey}`, { method: 'GET' }), 'test');
+    const data = (await r.json()) as any;
+    expect(data.owner.openKey).toHaveLength(12);
+  });
+});
