@@ -57,3 +57,25 @@ describe('sending a parcel', () => {
     expect((await fresh.load(p.id))?.sent).toBe(true);
   });
 });
+
+describe('telling watching tabs a parcel was sent', () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const fakeSock = () => {
+    const got: any[] = [];
+    return { got, sock: { send: (s: string) => got.push(JSON.parse(s)), close() {} } };
+  };
+
+  it('tells a tab already watching the parcel that it was sent, so the paper flips from unsent to sent without a reload', async () => {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'Love you');
+    const w = fakeSock();
+    hub.connect(w.sock);
+    const [wConn] = [...hub.conns];
+    await hub.onMessage(wConn, { t: 'hello', wrap: p.id, name: 'Anna' });
+    const before = w.got.length;
+    hub.send(p, p.ownerKey);
+    await settle();
+    expect(w.got.slice(before).some((m) => m.t === 'changed')).toBe(true);
+  });
+});
