@@ -71,6 +71,18 @@ describe('updateLayer on a live parcel', () => {
     expect(saved.paper.pattern).toBe('plaid');
   });
 
+  it('saves an edit made after the parcel was already stored, so the rewritten note does not revert after a restart', async () => {
+    const store = memStore();
+    const hub = new Hub(store);
+    const p = await hub.create('Mom', 'Anna');
+    const layer = hub.addLayer(p, 'Anna', {}, 'first note');
+    await hub.flush();
+    hub.updateLayer(p, layer.id, layer.editKey, 'Anna', {}, 'rewritten note');
+    await hub.flush();
+    const again = await new Hub(store).load(p.id);
+    expect(again?.layers.map((l) => l.note)).toEqual(['rewritten note']);
+  });
+
   it('tells open wrap views about the edit, so the person watching does not keep the old note until reload', async () => {
     const { hub, p, layer } = await parcelWithLayer();
     const w = fakeSock();
