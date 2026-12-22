@@ -1,0 +1,51 @@
+import { describe, it, expect } from 'vitest';
+import { Hub, type Store } from '../shared/parcel.ts';
+
+const memStore = () => {
+  const m = new Map<string, unknown>();
+  const s: Store & { m: Map<string, unknown> } = { m, get: async (k) => structuredClone(m.get(k) ?? null), set: async (k, v) => void m.set(k, structuredClone(v)) };
+  return s;
+};
+const fakeSock = () => {
+  const got: any[] = [];
+  return { got, sock: { send: (s: string) => got.push(JSON.parse(s)), close() {} } };
+};
+
+describe('removing a layer from a parcel', () => {
+  async function wrapped() {
+    const store = memStore();
+    let t = 1000;
+    const hub = new Hub(store, () => t, 0);
+    const p = await hub.create('Mom', 'Anna');
+    const keep = hub.addLayer(p, 'Anna', {}, 'keep me');
+    const drop = hub.addLayer(p, 'Leo', {}, 'drop me');
+    hub.send(p, p.ownerKey);
+    return { hub, p, store, keep, drop };
+  }
+
+  it('takes off only the layer named, so the other wrappers keep their paper', async () => {
+    const { hub, p, keep, drop } = await wrapped();
+    hub.removeLayer(p, drop.id, drop.editKey);
+    expect(p.layers.map((l) => l.id)).toEqual([keep.id]);
+  });
+
+  it('refuses to take a layer off once the recipient has started tearing, so nobody loses a note mid-opening', async () => {
+    const { hub, p, drop } = await wrapped();
+    const r = fakeSock();
+    const rc = hub.connect(r.sock);
+    await hub.onMessage([...hub.conns][0], { t: 'hello', open: p.openKey });
+    rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: [10, 10] }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(() => hub.removeLayer(p, drop.id, drop.editKey)).toThrow(/started opening/);
+    expect(p.layers.length).toBe(2);
+  });
+
+  it('keeps a removed layer gone after a restart, so the note does not reappear for the recipient', async () => {
+    const { hub, p, store, keep, drop } = await wrapped();
+    hub.removeLayer(p, drop.id, drop.editKey);
+    await hub.flush();
+    const fresh = new Hub(store);
+    const again = await fresh.loadByOpen(p.openKey);
+    expect(again?.layers.map((l) => l.id)).toEqual([keep.id]);
+  });
+});
