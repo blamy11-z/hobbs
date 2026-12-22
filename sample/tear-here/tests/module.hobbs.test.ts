@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Hub, handleApi, LIMITS } from '../shared/parcel.ts';
+import { Hub, handleApi, cleanPaper, wrapView, LIMITS, type Store } from '../shared/parcel.ts';
 
 const call = async (hub: Hub, method: string, path: string, body?: unknown) => {
   const r = await handleApi(hub, new Request('http://x' + path, { method, body: body ? JSON.stringify(body) : undefined }), 'test');
@@ -35,5 +35,76 @@ describe('wrapper limits', () => {
     expect(made.status).toBe(201);
     const layer = await call(hub, 'GET', `/api/parcels/${id}/layers/${made.data.id}?key=${made.data.editKey}`);
     expect(layer.data.note).toBe('x'.repeat(600));
+  });
+});
+
+describe('gift, thanks and sticker limits', () => {
+  const memStore = (): Store => {
+    const m = new Map<string, unknown>();
+    return { get: async (k) => structuredClone(m.get(k) ?? null), set: async (k, v) => void m.set(k, structuredClone(v)) };
+  };
+  const fakeSock = () => {
+    const got: any[] = [];
+    return { got, sock: { send: (s: string) => got.push(JSON.parse(s)), close() {} } };
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  async function openedParcel() {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const r = fakeSock();
+    const rc = hub.connect(r.sock);
+    await hub.onMessage([...hub.conns][0], { t: 'hello', open: p.openKey });
+    rc.onMessage(JSON.stringify({ t: 'tear', layer: 0, s: 1, pts: [10, 10] }));
+    await tick();
+    rc.onMessage(JSON.stringify({ t: 'progress', n: 1 }));
+    rc.onMessage(JSON.stringify({ t: 'progress', n: 2 }));
+    await tick();
+    return { hub, p, rc };
+  }
+
+  it('keeps a gift of exactly 300 characters whole, so a gift that fits the card reaches the recipient in full', async () => {
+    const hub = new Hub(null);
+    const { id, ownerKey } = (await call(hub, 'POST', '/api/parcels', { to: 'Mom', from: 'Anna' })).data;
+    await call(hub, 'POST', `/api/parcels/${id}/layers`, { by: 'Anna', paper: {}, note: 'hi' });
+    expect((await call(hub, 'PUT', `/api/parcels/${id}/gift`, { ownerKey, gift: 'g'.repeat(300) })).status).toBe(200);
+    const sent = await call(hub, 'POST', `/api/parcels/${id}/send`, { ownerKey });
+    const open = await call(hub, 'GET', `/api/open/${sent.data.openKey}`);
+    expect(open.data.gift).toBe('g'.repeat(300));
+  });
+
+  it('keeps a gift of 301 characters from reaching the recipient, so the card never holds more than its 300-character room', async () => {
+    const hub = new Hub(null);
+    const { id, ownerKey } = (await call(hub, 'POST', '/api/parcels', { to: 'Mom', from: 'Anna' })).data;
+    await call(hub, 'POST', `/api/parcels/${id}/layers`, { by: 'Anna', paper: {}, note: 'hi' });
+    await call(hub, 'PUT', `/api/parcels/${id}/gift`, { ownerKey, gift: 'g'.repeat(301) });
+    const sent = await call(hub, 'POST', `/api/parcels/${id}/send`, { ownerKey });
+    const open = await call(hub, 'GET', `/api/open/${sent.data.openKey}`);
+    expect((open.data.gift ?? '').length).toBeLessThanOrEqual(300);
+  });
+
+  it('keeps a thanks message of exactly 300 characters whole, so the sender sees all of a thank-you that fits', async () => {
+    const { p, rc } = await openedParcel();
+    rc.onMessage(JSON.stringify({ t: 'thanks', text: 't'.repeat(300) }));
+    await tick();
+    expect(wrapView(p).thanks).toBe('t'.repeat(300));
+  });
+
+  it('keeps a thanks message of 301 characters from being stored, so the thanks never exceeds its 300-character room', async () => {
+    const { p, rc } = await openedParcel();
+    rc.onMessage(JSON.stringify({ t: 'thanks', text: 't'.repeat(301) }));
+    await tick();
+    expect((wrapView(p).thanks ?? '').length).toBeLessThanOrEqual(300);
+  });
+
+  it('keeps 24 stickers on a tear and drops a 25th, so a tear never overflows its sticker slots', () => {
+    const stickers = (n: number) => Array.from({ length: n }, (_, i) => ({ k: 'star', x: i * 10, y: 10, r: 30 }));
+    expect(cleanPaper({ stickers: stickers(24) }).stickers).toHaveLength(24);
+    const kept = cleanPaper({ stickers: stickers(25) }).stickers;
+    expect(kept).toHaveLength(24);
+    expect(kept[23].x).toBe(230);
   });
 });
