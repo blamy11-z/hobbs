@@ -17,3 +17,24 @@ describe('paper cleaning from untrusted input', () => {
     expect(cleanPaper({ strokes: [null, { c: 1, pts: [1, 2, 3, 4] }] }).strokes).toEqual([{ c: 1, pts: [1, 2, 3, 4] }]);
   });
 });
+
+describe('sticker placement from untrusted input', () => {
+  it('keeps a sticker placed at the exact top-left corner, so an edge sticker does not drift when saved', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star', x: 0, y: 0, r: 0 }] }).stickers).toEqual([{ k: 'star', x: 0, y: 0, r: 0 }]);
+  });
+  it('puts a sticker with no position or angle at the centre of the card, unrotated', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star' }] }).stickers).toEqual([{ k: 'star', x: 500, y: 500, r: 0 }]);
+  });
+  it('keeps a sticker dropped at the top edge with only a y position, and centres its missing x', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star', y: 0 }] }).stickers).toEqual([{ k: 'star', x: 500, y: 0, r: 0 }]);
+  });
+  it('keeps a sticker with an explicit zero angle upright, so it does not tilt when saved', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star', x: 300, y: 400, r: 0 }] }).stickers).toEqual([{ k: 'star', x: 300, y: 400, r: 0 }]);
+  });
+  it('keeps a sticker turned a half circle either way, so a flipped sticker does not snap back when saved', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star', x: 1, y: 1, r: -180 }, { k: 'star', x: 1, y: 1, r: 180 }] }).stickers.map((s) => s.r)).toEqual([-180, 180]);
+  });
+  it('pins a sticker dragged past the card edge to the edge instead of letting it float off the paper', () => {
+    expect(cleanPaper({ stickers: [{ k: 'star', x: -5, y: 1200, r: 0 }] }).stickers).toEqual([{ k: 'star', x: 0, y: 1000, r: 0 }]);
+  });
+});
