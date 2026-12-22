@@ -1,9 +1,131 @@
 # Hobbs
 
-A night crew that breaks your code on purpose, checks whether your tests notice, and writes the missing
-tests before you wake up.
+Your tests are green. Would they still be green if the code were wrong?
 
-In 1851 the locksmith Alfred Charles Hobbs opened, in public, the locks everyone trusted. He did it to
-show where they were weak. This does the same to a test suite.
+Hobbs finds out while you sleep. It breaks one line of your code at a time, in a scratch copy, and runs your
+tests. When a break goes unnoticed, Tirion writes the test that would have noticed. The test is merged only if it
+passes on the real code, fails on the broken code, and SonarQube passes the pull request. In the morning there is
+a report on your desk.
 
-Work in progress for the Night Shift hackathon, December 17 to 23, 2026.
+Hobbs never edits your production code. It can only add tests.
+
+> In 1851 the locksmith Alfred Charles Hobbs opened, in public, the locks everyone trusted. He did it to show
+> where they were weak.
+
+Built with [Tirion](https://github.com/tirioncode/tirion), runs on [Omega](https://github.com/future-agi/omega),
+checked by [SonarQube Cloud](https://sonarcloud.io/summary/overall?id=blamy11-z_hobbs).
+Made for the Night Shift hackathon, December 17 to 23, 2026.
+
+## Try it in a minute, without any account
+
+```
+git clone https://github.com/blamy11-z/hobbs
+cd hobbs
+npm ci
+node src/cli.ts plug-test
+```
+
+This is the pull-the-plug test. It runs a tiny shift in a temporary folder, kills the process in the middle of a
+case, twice, starts it again, and prints which steps ran once and which ran twice. The Writer and the quality gate
+in this command are stand-ins, and it says so. Everything else is the code that runs at night.
+
+## The crew
+
+| Who | What they do | Decided by |
+|---|---|---|
+| **Breaker** | Lists every possible break in a file, applies one at a time in its own git worktree, runs the tests | code |
+| **Inspector** | An Omega agent that thinks through Tirion. Is this miss a real gap, or does the change not alter anything a caller could see? What would a person lose? | model |
+| **Writer** | Tirion, started by Omega's `SubagentSupervisor` in a fresh worktree. Writes the missing test | model |
+| **Gatekeeper** | Proves the test, opens the pull request, waits for SonarQube, merges it or sends the findings back to the Writer | code |
+| **Clerk** | Writes the morning report from the event log | code |
+
+Models propose. Code decides. What the Writer says about its own work is logged and otherwise ignored.
+
+## One case, from break to merge
+
+A case is up to three unnoticed breaks in the same function. It is one Omega workflow, saved to disk after every
+step:
+
+`inspect` → `write` → `prove` → `open_pr` → `gate` → `merge`
+
+- **prove** wants all of this: only `*.hobbs.test.ts` files changed, no existing test disappeared, no `.only`, no
+  `.skip`, no reading of source files, the whole test folder green three times in a row on the real code, and at
+  least one new test red when the break is applied.
+- **gate** waits for SonarQube to analyze the exact commit. If the quality gate is red, the issues go back to the
+  Writer as its next instructions, and to every later Writer as rules not to break again.
+- The first attempt uses a small model, the later ones a stronger one. After three attempts the case is dropped and
+  the report says why.
+
+## When something goes wrong at 3 AM
+
+| What happens | What Hobbs does |
+|---|---|
+| The process is killed | Start the same command again. It finds the unfinished run, logs how long it was down and which step was in flight, and repeats only that step |
+| The model's usage limit is reached | Logs a `wait` with the reset time, sleeps until then, repeats the step |
+| Tirion fails without writing anything | Waits 5 minutes and tries again. After three failures in a row it drops that case and moves on |
+| GitHub or SonarQube is down | Waits and retries. Pushing, opening and merging are safe to repeat |
+| The Writer breaks the rules | The proof refuses the change and the Writer gets the reason |
+| The computer wants to sleep | Hobbs keeps it awake while the shift runs |
+
+Tests a model wrote run without your tokens: the test process gets a short list of system variables and nothing else.
+
+## Run it on your own repository
+
+You need Node.js 22.18 or later, [Tirion](https://github.com/tirioncode/tirion) signed in to a model, the `gh` command
+signed in to GitHub, and a SonarQube Cloud project connected to the repository. Tests must run with vitest.
+
+`hobbs.config.json`:
+
+```json
+{
+  "repo": "you/your-repo",
+  "sonarProject": "you_your-repo",
+  "baseBranch": "main",
+  "targets": [{ "file": "src/cart.ts", "testDir": "tests" }],
+  "hours": 7,
+  "writerModels": ["claude-haiku-5-5", "claude-sonnet-5-6"],
+  "inspectorModel": "claude-haiku-5-5",
+  "testTimeoutMs": 45000,
+  "gateTimeoutMs": 600000,
+  "maxAttempts": 3,
+  "casesPerFunction": 8
+}
+```
+
+| Command | What it does |
+|---|---|
+| `node src/cli.ts shift --hours 7` | Works until the time is up. Run it again after a crash to continue |
+| `node src/cli.ts sweep` | Only breaks the code and shows what the tests miss. No models, no pull requests |
+| `node src/cli.ts status` | What the current shift is doing |
+| `node src/cli.ts report` | Writes `report.md` and `report.html` for the last run |
+| `node src/cli.ts plug-test` | The pull-the-plug test |
+
+Set `HOBBS_TIRION` if `tirion` is not on your `PATH`.
+
+## What it was tried on
+
+`sample/tear-here` is the server part of [Tear Here](https://github.com/blamy11-z/tear-here), a small multiplayer
+game by the same author: one real file of 613 lines and the seven tests it shipped with. The copy was made for this
+project, so the crew can open pull requests here without touching the game.
+
+The logs and reports of real runs are in [`runs/`](runs/). `events.jsonl` is the record, `night-shift.log` is the
+same thing for people, `report.html` is what waits in the morning.
+
+## What it does not do
+
+- It works on TypeScript tested with vitest, and one break is always one small change. Two mistakes that hide each
+  other stay hidden.
+- A caught break shows that a test reacts, not that the behavior is what you wanted. The Writer learns the behavior
+  from the code as it is, so a bug that is already there would be written down as correct.
+- "Harmless" is a model's opinion. The report counts those breaks separately so that you can disagree.
+- Every break runs the tests once, so it suits test folders that take seconds, not minutes.
+
+## AI tools used
+
+- **Tirion** wrote the code in `src/` and `tests/`, session by session, from written tasks. It is also the crew's
+  Writer and the model behind the Inspector.
+- **Claude Code** was used for planning, reviewing Tirion's work, a few small edits, this README and the demo video.
+
+## License
+
+MIT
