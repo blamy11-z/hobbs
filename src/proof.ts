@@ -238,8 +238,7 @@ async function realRuns(bench: Bench, testDir: string, runTests: RunTests, timeo
 const untimed = (name: string) => name.replace(/ \([\d.]+ s\)$/, '');
 
 // Slow in every run, so that one busy moment does not count. Only touched files: the Writer did not make the others.
-function slowProblems(bench: Bench, runs: TestRun[]): string[] {
-  const touched = new Set(changedFiles(bench).filter((file) => file.endsWith(SUFFIX)));
+function slowProblems(touched: Set<string>, runs: TestRun[]): string[] {
   const [first, ...rest] = runs;
   const later = rest.map((run) => new Set(run.slow.map(untimed)));
   return (first?.slow ?? [])
@@ -252,9 +251,11 @@ export async function prove(bench: Bench, c: Case, runTests: RunTests, timeoutMs
   restore(bench);
   const problems = diffProblems(bench, c.testDir);
   if (problems.length > 0) return { ok: false, reasons: problems, catches: [] };
+  // Listed before any test runs: a test a model wrote could rewrite .git, and git must not read it after that.
+  const touched = new Set(changedFiles(bench).filter((file) => file.endsWith(SUFFIX)));
   const runs = await realRuns(bench, c.testDir, runTests, timeoutMs);
   if (typeof runs === 'string') return { ok: false, reasons: [runs], catches: [] };
-  const slow = slowProblems(bench, runs);
+  const slow = slowProblems(touched, runs);
   if (slow.length > 0) return { ok: false, reasons: slow, catches: [] };
 
   const catches: string[] = [];

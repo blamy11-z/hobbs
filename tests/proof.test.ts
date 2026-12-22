@@ -95,6 +95,18 @@ describe('prove', { timeout: 180_000 }, () => {
     return { ...run, slow: run.ok ? lists.shift() ?? [] : [] };
   };
 
+  it('does not ask git anything once a test has run, since the test could have rewritten .git', async () => {
+    put('tests/new.hobbs.test.ts', NEW);
+    const slow = ['tests/new.hobbs.test.ts > counts 18 as adult (2.0 s)'];
+
+    const proof = await prove(bench, c, async () => {
+      rmSync(join(bench.dir, '.git'), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      return result([], slow);
+    });
+
+    expect(proof.reasons[0]).toContain('too slow');
+  });
+
   it('refuses a test that is slow in all three runs, whatever the seconds, and says what to do', async () => {
     put('tests/new.hobbs.test.ts', NEW);
     const name = 'tests/new.hobbs.test.ts > counts 18 as adult';
