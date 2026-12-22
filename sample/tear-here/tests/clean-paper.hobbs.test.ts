@@ -92,3 +92,21 @@ describe('tone and ribbon from untrusted input', () => {
     expect(cleanPaper({ ribbon: -1 }).ribbon).toBe(-1);
   });
 });
+
+describe('darkest tone and last ribbon from untrusted input', () => {
+  it('keeps a card in the darkest tone, so a card chosen in the darkest tone does not fade to the one before it when saved', () => {
+    expect(cleanPaper({ tone: 3 }).tone).toBe(3);
+  });
+  it('caps a tone past the darkest one at the darkest, so a tampered card cannot send a tone the palette does not have', () => {
+    expect(cleanPaper({ tone: 4 }).tone).toBe(3);
+  });
+  it('keeps a card tied with the last ribbon on the last ribbon, so the top ribbon does not drop to the one before it when saved', () => {
+    expect(cleanPaper({ ribbon: 4 }).ribbon).toBe(4);
+  });
+  it('caps a ribbon past the last one at the last, so a tampered card cannot tie a ribbon that does not exist', () => {
+    expect(cleanPaper({ ribbon: 5 }).ribbon).toBe(4);
+  });
+  it('stops a ribbon of -2 from being saved as -2, so a broken ribbon value cannot break the card on open', () => {
+    expect(cleanPaper({ ribbon: -2 }).ribbon).toBe(-1);
+  });
+});
