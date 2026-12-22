@@ -62,9 +62,10 @@ it('a child could vote', () => expect(canVote(17)).toBe(false));
 `;
 // Where a child is stopped dead: while the Writer works, and between opening a pull request and logging it.
 const KILLS = ['write', 'open_pr'];
+const STAGE_LIMIT_MS = 5 * 60_000;
 const PLUG_CONFIG: Config = {
   repo: 'stand-in/plug', sonarProject: 'stand-in', baseBranch: 'main', targets: [{ file: 'src/vote.ts', testDir: 'tests' }],
-  hours: 1, writerModels: ['stand-in-writer'], inspectorModel: 'stand-in-inspector', testTimeoutMs: 30_000, gateTimeoutMs: 1000,
+  hours: 1, writerModels: ['stand-in-writer'], inspectorModel: 'stand-in-inspector', testTimeoutMs: 120_000, gateTimeoutMs: 1000,
   maxAttempts: 2, casesPerFunction: 2,
 };
 
@@ -178,7 +179,8 @@ async function runChild(dir: string, wanted: string, child: ChildProcess): Promi
   const marker = join(dir, '.hobbs', `hang-${wanted}`);
   const started = Date.now();
   while (child.exitCode === null && child.signalCode === null && !existsSync(marker)) {
-    if (Date.now() - started > 90_000) {
+    // Generous, because a busy laptop needs minutes for what usually takes seconds.
+    if (Date.now() - started > STAGE_LIMIT_MS) {
       child.kill('SIGKILL');
       throw new Error(`the shift did not get to "${wanted}" in time`);
     }

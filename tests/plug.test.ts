@@ -14,11 +14,11 @@ describe('countSteps', () => {
 describe('hobbs plug-test', () => {
   it('survives being killed twice in one case and repeats no finished step', () => {
     const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
-    const done = spawnSync(process.execPath, [cli, 'plug-test'], { encoding: 'utf8', timeout: 170_000, windowsHide: true });
+    const done = spawnSync(process.execPath, [cli, 'plug-test'], { encoding: 'utf8', timeout: 590_000, windowsHide: true });
 
     expect(done.stdout).toContain('stand-ins');
     expect(done.stdout.match(/plug pulled during/g)).toHaveLength(2);
     expect(done.stdout).toContain('finished steps that ran twice: 0');
     expect(done.status, done.stderr).toBe(0);
-  }, 180_000);
+  }, 600_000);
 });

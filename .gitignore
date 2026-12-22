@@ -9,3 +9,4 @@ media/*.mp4
 runs/*/checkpoints/
 runs/*/state.json
 runs/*/heartbeat
+.vitest/
