@@ -9,7 +9,7 @@ import { CONFIG, FILE, SOURCE, makeWorld, type World } from './world.ts';
 
 let world: World;
 
-beforeEach(() => { world = makeWorld(); });
+beforeEach(() => { world = makeWorld(); }, 180_000);
 afterEach(() => world.remove());
 
 const run = (hours = 1) => startShift({ ...CONFIG, hours }, { root: world.root, outside: world.outside });

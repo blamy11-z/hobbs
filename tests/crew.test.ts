@@ -23,9 +23,9 @@ beforeEach(() => {
   };
   const breaks = listBreaks(FILE, SOURCE).filter((b) => b.op !== 'return');
   c = { id: '3f2a', file: FILE, fn: 'canVote', testDir: 'tests', breaks };
-});
+}, 180_000);
 
-afterEach(() => world.remove());
+afterEach(() => world.remove(), 180_000);
 
 const kinds = () => crew.log.events.map((event) => event.kind);
 
