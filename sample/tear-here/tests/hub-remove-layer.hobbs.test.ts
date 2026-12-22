@@ -48,4 +48,16 @@ describe('removing a layer from a parcel', () => {
     const again = await fresh.loadByOpen(p.openKey);
     expect(again?.layers.map((l) => l.id)).toEqual([keep.id]);
   });
+
+  it('tells open wrap views about the removal, so the person watching stops seeing a note that was taken off', async () => {
+    const { hub, p, drop } = await wrapped();
+    const w = fakeSock();
+    hub.connect(w.sock);
+    await hub.onMessage([...hub.conns][0], { t: 'hello', wrap: p.id, name: 'Mom' });
+    const before = w.got.length;
+    hub.removeLayer(p, drop.id, drop.editKey);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(w.got.length).toBeGreaterThan(before);
+    expect(JSON.stringify(w.got.slice(before))).not.toContain('drop me');
+  });
 });
