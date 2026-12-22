@@ -546,3 +546,43 @@ describe('finishing the opening', () => {
     expect(w.got.at(-1)).toEqual({ t: 'progress', n: 2, by: 'Anna', note: 'inside note', gift: 'Tickets to Chicago' });
   });
 });
+
+describe('progress and thanks are saved', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  async function setup() {
+    const DELAY = 500;
+    const store = memStore();
+    const hub = new Hub(store, () => 1000, DELAY);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    await vi.advanceTimersByTimeAsync(DELAY);
+    const r = fakeSock();
+    hub.connect(r.sock);
+    const rConn = [...hub.conns][0];
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { DELAY, store, hub, p, rConn };
+  }
+
+  it('an opened layer reaches storage after the save delay, so a closed tab does not lose how far the recipient got', async () => {
+    const { DELAY, store, hub, p, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    await vi.advanceTimersByTimeAsync(DELAY);
+    const again = await new Hub(store).loadByOpen(p.openKey);
+    expect(again?.opening.progress).toBe(1);
+  });
+
+  it('the thank-you reaches storage after the save delay, so a closed tab does not lose what the recipient wrote', async () => {
+    const { DELAY, store, hub, p, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    await hub.onMessage(rConn, { t: 'progress', n: 2 });
+    await vi.advanceTimersByTimeAsync(DELAY);
+    await hub.onMessage(rConn, { t: 'thanks', text: 'Thank you all!' });
+    await vi.advanceTimersByTimeAsync(DELAY);
+    const again = await new Hub(store).loadByOpen(p.openKey);
+    expect(again?.opening.thanks).toBe('Thank you all!');
+  });
+});
