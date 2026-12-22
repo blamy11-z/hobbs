@@ -154,3 +154,69 @@ describe('reactions from people not in a parcel', () => {
     expect(other.got).toEqual([]);
   });
 });
+
+describe('reactions without a valid index', () => {
+  async function setup() {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const r = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(r.sock);
+    const [wConn, rConn] = [...hub.conns];
+    await hub.onMessage(wConn, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { hub, p, w, r, wConn };
+  }
+
+  it('a bare reaction with no index shows the first reaction on other screens, so a tap that sends no choice does not put the wrong emoji on everyone else', async () => {
+    const { hub, w, r, wConn } = await setup();
+    await hub.onMessage(wConn, { t: 'react' });
+    expect(r.got.filter((m) => m.t === 'react')).toEqual([{ t: 'react', e: 0, by: 'Leo' }]);
+    expect(w.got.some((m) => m.t === 'react')).toBe(false);
+  });
+
+  it('a reaction whose index is not a number shows the first reaction on other screens, so garbage from a client cannot pick a different emoji for the room', async () => {
+    const { hub, r, wConn } = await setup();
+    await hub.onMessage(wConn, { t: 'react', e: 'wave' });
+    expect(r.got.filter((m) => m.t === 'react')).toEqual([{ t: 'react', e: 0, by: 'Leo' }]);
+  });
+});
+
+describe('tears without a valid layer', () => {
+  async function setup() {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const r = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(r.sock);
+    const [wConn, rConn] = [...hub.conns];
+    await hub.onMessage(wConn, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { hub, p, w, rConn };
+  }
+
+  it('a tear with no layer lands on the first layer while it is the one being opened, so a torn strip is not lost when the client leaves the layer out', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', s: 1, pts: [10, 10, 50, 50] });
+    expect(p.opening.tears[0]).toEqual([{ s: 1, pts: [10, 10, 50, 50] }]);
+    expect(p.opening.tears[1]).toBeUndefined();
+    expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 1, pts: [10, 10, 50, 50] }]);
+  });
+
+  it('a tear with no layer is ignored once the first layer is open, so a stray tear cannot cut into a layer the recipient has already moved past', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'tear', layer: 0, s: 1, pts: [10, 10] });
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    await hub.onMessage(rConn, { t: 'tear', s: 2, pts: [1, 1] });
+    expect(p.opening.tears[1]).toBeUndefined();
+    expect(w.got.filter((m) => m.t === 'tear' && m.layer === 1)).toEqual([]);
+  });
+});
