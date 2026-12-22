@@ -404,3 +404,69 @@ describe('tear stroke groups', () => {
     expect(w.got.filter((m) => m.t === 'tear')).toEqual([{ t: 'tear', layer: 0, s: 0, pts: [10, 10] }]);
   });
 });
+
+describe('progress through the layers', () => {
+  async function setup() {
+    const hub = new Hub(memStore(), () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    hub.addLayer(p, 'Anna', {}, 'inside note');
+    hub.addLayer(p, 'Leo', {}, 'outside note');
+    hub.send(p, p.ownerKey);
+    const w = fakeSock();
+    const r = fakeSock();
+    hub.connect(w.sock);
+    hub.connect(r.sock);
+    const [wConn, rConn] = [...hub.conns];
+    await hub.onMessage(wConn, { t: 'hello', wrap: p.id, name: 'Leo' });
+    await hub.onMessage(rConn, { t: 'hello', open: p.openKey });
+    return { hub, p, w, rConn };
+  }
+
+  it('a valid tap on the next layer opens it and tells watchers which layer and whose note, so everyone sees the same layer open', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    expect(p.opening.progress).toBe(1);
+    expect(w.got.filter((m) => m.t === 'progress')).toEqual([{ t: 'progress', n: 1, by: 'Leo', note: 'outside note', gift: undefined }]);
+  });
+
+  it('a recipient who skips ahead to the second layer is ignored, so no layer is shown as opened before the one above it', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 2 });
+    expect(p.opening.progress).toBe(0);
+    expect(w.got.filter((m) => m.t === 'progress')).toEqual([]);
+  });
+
+  it('a recipient who sends the layer they already opened again is ignored, so one layer cannot be counted as opened twice', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    expect(p.opening.progress).toBe(1);
+    expect(w.got.filter((m) => m.t === 'progress').map((m) => m.n)).toEqual([1]);
+  });
+
+  it('a recipient who goes back to an earlier layer is ignored, so a rewind cannot reopen a layer already opened', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    await hub.onMessage(rConn, { t: 'progress', n: 2 });
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    expect(p.opening.progress).toBe(2);
+    expect(w.got.filter((m) => m.t === 'progress').map((m) => m.n)).toEqual([1, 2]);
+  });
+
+  it('a progress message with no layer number, layer 0 or a non-numeric layer is ignored, so a bare tap cannot open a layer or break the opening', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await expect(hub.onMessage(rConn, { t: 'progress' })).resolves.toBeUndefined();
+    await expect(hub.onMessage(rConn, { t: 'progress', n: 0 })).resolves.toBeUndefined();
+    await expect(hub.onMessage(rConn, { t: 'progress', n: 'two' })).resolves.toBeUndefined();
+    expect(p.opening.progress).toBe(0);
+    expect(w.got.filter((m) => m.t === 'progress')).toEqual([]);
+  });
+
+  it('a bare progress tap after the first layer is open is ignored, so a stray tap cannot skip the layer being opened', async () => {
+    const { hub, p, w, rConn } = await setup();
+    await hub.onMessage(rConn, { t: 'progress', n: 1 });
+    await hub.onMessage(rConn, { t: 'progress' });
+    expect(p.opening.progress).toBe(1);
+    expect(w.got.filter((m) => m.t === 'progress').map((m) => m.n)).toEqual([1]);
+  });
+});
