@@ -48,7 +48,7 @@ describe('openBench', () => {
     expect(existsSync(join(again.dir, 'tests/stray.test.ts'))).toBe(false);
     expect(existsSync(join(again.dir, 'node_modules/vitest/vitest.mjs'))).toBe(true);
     expect(existsSync(resolve('node_modules/vitest/vitest.mjs'))).toBe(true);
-  });
+  }, 60_000);
 
   it('recreates a bench whose git link is gone and leaves the main checkout alone', async () => {
     const bench = await openBench(root, 'a', 'HEAD');
@@ -59,7 +59,19 @@ describe('openBench', () => {
 
     expect(existsSync(join(bench.dir, '.git'))).toBe(true);
     expect(read(root, 'local.txt')).toBe('keep me');
-  });
+  }, 60_000);
+
+  it('recreates a bench whose git link was pointed elsewhere', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    const link = read(bench.dir, '.git');
+    // Git marks the file hidden, and Windows refuses to overwrite a hidden file in place.
+    rmSync(join(bench.dir, '.git'));
+    put(bench.dir, '.git', 'gitdir: fake\n');
+
+    await openBench(root, 'a', 'HEAD');
+
+    expect(read(bench.dir, '.git')).toBe(link);
+  }, 60_000);
 
   it('refuses a name that would leave the worktrees folder', async () => {
     await expect(openBench(root, '..', 'HEAD')).rejects.toThrow('Bad bench name');
@@ -73,6 +85,23 @@ describe('runTests', () => {
 
     put(bench.dir, 'src/add.ts', 'export const add = (a: number, b: number) => a - b;\n');
     expect(await runTests(bench, 'tests', 60_000)).toMatchObject({ ok: false, failed: ['tests/add.test.ts > adds'], crashed: false });
+  }, 120_000);
+
+  it('keeps our secrets away from the tests', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    put(bench.dir, 'tests/env.test.ts', [
+      "import { expect, it } from 'vitest';",
+      "it('sees only what it needs', () => {",
+      '  expect(process.env.HOBBS_MADE_UP_SECRET).toBeUndefined();',
+      "  expect(process.env.CI).toBe('true');",
+      '});',
+    ].join('\n'));
+    process.env.HOBBS_MADE_UP_SECRET = 'do-not-pass';
+    try {
+      expect(await runTests(bench, 'tests', 60_000, ['tests/env.test.ts'])).toMatchObject({ ok: true, total: 1 });
+    } finally {
+      delete process.env.HOBBS_MADE_UP_SECRET;
+    }
   }, 120_000);
 
   it('calls a file that does not load a crash', async () => {

@@ -3,6 +3,7 @@ import { dirname, extname, join } from 'node:path';
 import { FileSubagentSessionStore, LocalSandbox, SubagentSupervisor, createShellSubagentProfile } from '@future-agi/omega-core';
 import type { ModelProvider, ModelRequest, SubagentRunResult } from '@future-agi/omega-core';
 import { killTree } from './bench.ts';
+import { pickEnv, SYSTEM_VARIABLES } from './programs.ts';
 
 export interface TirionOptions {
   cwd: string;
@@ -40,8 +41,7 @@ export class TirionLimitError extends Error {
 
 // No API keys: Tirion signs in from its own stores, which these variables locate.
 const PASSED = [
-  'PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'ComSpec', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA',
-  'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'USERNAME', 'USER', 'LOGNAME', 'TEMP', 'TMP', 'TMPDIR', 'LANG',
+  ...SYSTEM_VARIABLES,
   'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'TIRION_HOME',
   'TIRION_SETTINGS_PATH', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS',
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
@@ -50,12 +50,8 @@ const PASSED = [
 const SPAWN_OBSERVER = Symbol.for('omega.sandbox.spawn-observer');
 
 function childEnv(): Record<string, string> {
-  const env: Record<string, string> = { TIRION_BUILD_PROVIDER_PROFILE: process.env.TIRION_BUILD_PROVIDER_PROFILE ?? 'claude_code' };
-  for (const key of PASSED) {
-    const value = process.env[key];
-    if (value !== undefined) env[key] = value;
-  }
-  return env;
+  const profile = process.env.TIRION_BUILD_PROVIDER_PROFILE ?? 'claude_code';
+  return { TIRION_BUILD_PROVIDER_PROFILE: profile, ...pickEnv(PASSED) };
 }
 
 // Omega's sandbox signals only the direct child on Windows, which would leave Tirion's own children running.
@@ -119,25 +115,34 @@ function parseReport(stdout: string): Json | undefined {
 
 function costOf(report: Json | undefined): number {
   const usage = asObject(report?.usage);
-  const scope = asObject(usage?.session) ?? asObject(usage?.turn) ?? usage;
-  const cost = asObject(scope?.cost);
-  const candidates = [scope?.cost_usd, scope?.estimated_cost_usd, scope?.total_cost_usd, cost?.total_usd, cost?.usd, scope?.cost];
-  return candidates.find((value): value is number => typeof value === 'number') ?? 0;
+  const micros = [usage?.session, usage?.turn]
+    .map((scope) => asObject(scope)?.estimated_usd_micros)
+    .find((value): value is number => typeof value === 'number');
+  return (micros ?? 0) / 1_000_000;
 }
 
 const UNIT_MS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+// The printed wait drops the seconds, so waking exactly on it could be too early.
+const SLACK_MS = 60_000;
+
+// The length of "2h 15m" or "1 hour, and 5 minutes" at the start of the text, read one part at a time.
+function duration(text: string): number {
+  const part = /[\s,]*(?:and )?(\d+)\s*([a-z]+)/iy;
+  let total = 0;
+  for (let match = part.exec(text); match; match = part.exec(text)) {
+    total += Number(match[1]) * (UNIT_MS[(match[2] ?? '').charAt(0).toLowerCase()] ?? 0);
+  }
+  return total;
+}
 
 function resetTime(text: string, now: number): string | undefined {
   const stamp = /resets_?at\W+(\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)|\d{10})/i.exec(text)?.[1]
     ?? /limit reached\|(\d{10})/i.exec(text)?.[1];
   if (stamp) return new Date(/^\d+$/.test(stamp) ? Number(stamp) * 1000 : stamp).toISOString();
-  const wait = /resets in ((?:\d+\s*[a-z]+[\s,]*(?:and )?)+)/i.exec(text)?.[1];
+  const wait = /resets in /i.exec(text);
   if (!wait) return undefined;
-  let total = 0;
-  for (const [, amount, unit] of wait.matchAll(/(\d+)\s*([dhms])[a-z]*/gi)) {
-    total += Number(amount) * (UNIT_MS[(unit ?? '').toLowerCase()] ?? 0);
-  }
-  return total > 0 ? new Date(now + total).toISOString() : undefined;
+  const total = duration(text.slice(wait.index + wait[0].length));
+  return total > 0 ? new Date(now + total + SLACK_MS).toISOString() : undefined;
 }
 
 function limitIn(text: string, now: number): { resetsAt?: string } | undefined {

@@ -49,7 +49,7 @@ function redactHome(text: string, home: string): string {
 }
 
 export function redact(text: string, home: string = homedir()): string {
-  return ZONE_NAMES.reduce(removeZone, redactHome(text, home));
+  return ZONE_NAMES.reduce((kept, zone) => removeZone(kept, zone), redactHome(text, home));
 }
 
 function redactValue(value: unknown): unknown {

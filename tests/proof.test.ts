@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Bench, RunTests, TestRun } from '../src/bench.ts';
 import { listBreaks } from '../src/breaks.ts';
@@ -117,6 +117,62 @@ describe('prove', () => {
     put('src/age.ts', 'export const isAdult = () => true;\n');
     git('commit', '-qam', 'sneaky');
     expect((await prove(bench, c, catchesBoundary)).reasons.join()).toContain('src/age.ts may not be changed');
+  });
+
+  it.each(['src/hidden.ts', 'tests/hidden.hobbs.test.ts'])('rejects the ignored file %s', async (file) => {
+    put('.git/info/exclude', 'hidden*\n');
+    put('tests/new.hobbs.test.ts', NEW);
+    put(file, NEW);
+    const proof = await prove(bench, c, catchesBoundary);
+    expect(proof).toMatchObject({ ok: false, reasons: [`${file} is ignored by git and may not be added`] });
+  });
+
+  it('accepts the ignored node_modules link, but not a folder in its place', async () => {
+    put('.git/info/exclude', 'node_modules\n');
+    put('tests/new.hobbs.test.ts', NEW);
+    const target = mkdtempSync(join(tmpdir(), 'hobbs-modules-'));
+    const link = join(bench.dir, 'node_modules');
+    writeFileSync(join(target, 'x.js'), '');
+    symlinkSync(target, link, 'junction');
+    try {
+      expect((await prove(bench, c, catchesBoundary)).ok).toBe(true);
+    } finally {
+      unlinkSync(link);
+      rmSync(target, { recursive: true, force: true });
+    }
+    put('node_modules/x.js', '');
+    expect((await prove(bench, c, catchesBoundary)).reasons.join()).toContain('is ignored by git');
+  });
+
+  it('runs no hook or fsmonitor program', async () => {
+    const marker = join(bench.dir, '.git', 'ran');
+    put('.git/monitor', `#!/bin/sh\necho x > '${marker.replaceAll('\\', '/')}'\n`);
+    chmodSync(join(bench.dir, '.git/monitor'), 0o755);
+    git('config', 'core.fsmonitor', '.git/monitor');
+    put('tests/new.hobbs.test.ts', NEW);
+    await prove(bench, c, catchesBoundary);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('rejects a bench whose git link was rewritten', async () => {
+    const dir = `${bench.dir}-wt`;
+    git('worktree', 'add', '-q', '--detach', dir);
+    try {
+      // Git marks the file hidden, and Windows refuses to overwrite a hidden file in place.
+      rmSync(join(dir, '.git'));
+      writeFileSync(join(dir, '.git'), 'gitdir: fake\n');
+      const proof = await prove({ ...bench, dir }, c, catchesBoundary);
+      expect(proof.reasons).toEqual(['.git may not be changed']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it('refuses a restore file that points outside the bench', async () => {
+    const outside = `${bench.dir}-outside.txt`;
+    writeFileSync(`${bench.dir}.restore.json`, JSON.stringify({ file: `../${basename(outside)}`, source: 'x' }));
+    await expect(prove(bench, c, catchesBoundary)).rejects.toThrow('outside the bench');
+    expect(existsSync(outside)).toBe(false);
   });
 
   it('rejects a bench with no new test', async () => {

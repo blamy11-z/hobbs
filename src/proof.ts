@@ -1,7 +1,7 @@
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
-import { git, type Bench, type RunTests } from './bench.ts';
+import { git, ownsGitLink, type Bench, type RunTests } from './bench.ts';
 import { applyBreak } from './breaks.ts';
 import type { Break, Case } from './types.ts';
 
@@ -19,8 +19,22 @@ function names(dir: string, ...args: string[]): string[] {
 function changedFiles(bench: Bench): string[] {
   const tracked = names(bench.dir, 'diff', '--name-only', '--no-renames', '-z', bench.base, '--');
   const untracked = names(bench.dir, 'ls-files', '--others', '--exclude-standard', '-z');
-  // On POSIX the node_modules link is a file to git, so a `node_modules/` ignore rule misses it.
-  return [...new Set([...tracked, ...untracked])].filter((file) => file !== 'node_modules');
+  return [...new Set([...tracked, ...untracked])];
+}
+
+function ignoredFiles(bench: Bench): string[] {
+  return names(bench.dir, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '--no-empty-directory', '-z');
+}
+
+// Whether node_modules is still the link the bench was opened with.
+function hasModulesLink(bench: Bench): boolean {
+  const link = join(bench.dir, 'node_modules');
+  if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+  try {
+    return relative(realpathSync.native(link), realpathSync.native(join(bench.root, 'node_modules'))) === '';
+  } catch {
+    return false;
+  }
 }
 
 function parse(file: string, source: string): ts.SourceFile {
@@ -153,9 +167,18 @@ function fileProblems(bench: Bench, testDir: string, file: string): string[] {
 }
 
 function diffProblems(bench: Bench, testDir: string): string[] {
-  const changed = changedFiles(bench);
-  if (changed.length === 0) return ['no test was added'];
-  return changed.flatMap((file) => fileProblems(bench, testDir, file));
+  // Checked before git runs in the bench. A bench that is the checkout itself has no link.
+  if (resolve(bench.dir) !== resolve(bench.root) && !ownsGitLink(bench.root, bench.dir)) return ['.git may not be changed'];
+  const linked = hasModulesLink(bench);
+  // On Windows git may list what is behind the link, on POSIX the link itself.
+  const added = (file: string) => !linked || (file !== 'node_modules' && !file.startsWith('node_modules/'));
+  const changed = changedFiles(bench).filter(added);
+  const ignored = ignoredFiles(bench).filter(added);
+  if (changed.length === 0 && ignored.length === 0) return ['no test was added'];
+  return [
+    ...ignored.map((file) => `${file} is ignored by git and may not be added`),
+    ...changed.flatMap((file) => fileProblems(bench, testDir, file)),
+  ];
 }
 
 function hobbsTests(dir: string, testDir: string): string[] {
@@ -169,17 +192,22 @@ function restoreFile(bench: Bench): string {
   return `${bench.dir}.restore.json`;
 }
 
+function inside(bench: Bench, file: string, what: string): string {
+  const path = resolve(bench.dir, file);
+  if (!path.startsWith(resolve(bench.dir) + sep)) throw new Error(`${what} points outside the bench`);
+  return path;
+}
+
 function restore(bench: Bench): void {
   const saved = restoreFile(bench);
   if (!existsSync(saved)) return;
   const { file, source } = JSON.parse(readFileSync(saved, 'utf8')) as { file: string; source: string };
-  writeFileSync(join(bench.dir, file), source);
+  writeFileSync(inside(bench, file, 'The restore file'), source);
   rmSync(saved);
 }
 
 async function catchesBreak(bench: Bench, testDir: string, b: Break, runTests: RunTests, timeoutMs: number): Promise<boolean> {
-  const path = resolve(bench.dir, b.file);
-  if (!path.startsWith(resolve(bench.dir) + sep)) throw new Error(`Break ${b.id} points outside the bench`);
+  const path = inside(bench, b.file, `Break ${b.id}`);
   const source = readFileSync(path, 'utf8');
   const broken = applyBreak(source, b);
   writeFileSync(restoreFile(bench), JSON.stringify({ file: b.file, source }));

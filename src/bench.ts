@@ -2,6 +2,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findProgram, pickEnv, SYSTEM_VARIABLES } from './programs.ts';
 
 // `base` is the commit the bench was reset to, so later diffs cannot drift when the branch moves.
 export interface Bench { root: string; name: string; dir: string; base: string }
@@ -13,15 +15,30 @@ interface Report {
   testResults: { name: string; status: string; assertionResults: { fullName: string; status: string }[] }[];
 }
 
+// Nothing can exist below a regular file, so git finds no hooks there.
+const NO_HOOKS = join(fileURLToPath(import.meta.url), 'no-hooks');
+const SAFE_GIT = ['-c', `core.hooksPath=${NO_HOOKS}`, '-c', 'core.fsmonitor=false'];
+
 export function git(cwd: string, ...args: string[]): string {
-  const done = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  const done = spawnSync(findProgram('git'), [...SAFE_GIT, ...args], {
+    cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true,
+  });
   if (done.status !== 0) throw new Error(`git ${args[0]} failed: ${done.stderr || done.error?.message}`);
   return done.stdout;
 }
 
 export function killTree(pid: number): void {
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    try {
+      spawnSync(findProgram('taskkill'), ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+    } catch {
+      // This runs in timers, where a throw would end Hobbs. Stop at least the child itself.
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
     return;
   }
   try {
@@ -39,7 +56,7 @@ export async function openBench(root: string, name: string, ref: string): Promis
   const base = git(top, 'rev-parse', '--verify', `${ref}^{commit}`).trim();
   // git clean and recursive deletes must never walk through the link into the real node_modules.
   unlinkModules(dir);
-  if (!reset(dir, base)) recreate(top, dir, base);
+  if (!reset(top, dir, base)) recreate(top, dir, base);
   linkModules(top, dir);
   return { root: top, name, dir, base };
 }
@@ -53,8 +70,20 @@ function samePath(a: string, b: string): boolean {
   return relative(realpathSync.native(a), realpathSync.native(b)) === '';
 }
 
-function reset(dir: string, base: string): boolean {
-  if (!existsSync(join(dir, '.git'))) return false;
+// A rewritten `.git` file could name a git directory of the writer's own, whose config runs programs.
+export function ownsGitLink(root: string, dir: string): boolean {
+  try {
+    const link = readFileSync(join(dir, '.git'), 'utf8');
+    if (!link.startsWith('gitdir: ')) return false;
+    const common = resolve(root, git(root, 'rev-parse', '--git-common-dir').trim());
+    return samePath(resolve(dir, link.slice('gitdir: '.length).trim(), '..'), join(common, 'worktrees'));
+  } catch {
+    return false;
+  }
+}
+
+function reset(root: string, dir: string, base: string): boolean {
+  if (!ownsGitLink(root, dir)) return false;
   try {
     // A broken worktree would make git act on the enclosing repository instead.
     if (!samePath(git(dir, 'rev-parse', '--show-toplevel').trim(), dir)) return false;
@@ -89,12 +118,8 @@ function linkModules(root: string, dir: string): void {
 }
 
 function testEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, CI: 'true' };
-  // Inherited when Hobbs's own tests run this inside vitest.
-  for (const key of Object.keys(env)) {
-    if (/^(VITEST|NODE_ENV$|TEST$)/.test(key)) delete env[key];
-  }
-  return env;
+  // A model wrote these tests, so they get no secrets from our environment.
+  return { ...pickEnv(SYSTEM_VARIABLES), CI: 'true' };
 }
 
 function runProcess(args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; timedOut: boolean }> {

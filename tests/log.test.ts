@@ -73,6 +73,10 @@ describe('redact', () => {
     expect(redact('/home/sammy /home/sam-2', '/home/sam')).toBe('/home/sammy /home/sam-2');
   });
 
+  it('removes both kinds of zone name from one text', () => {
+    expect(redact('a (Europe/Paris) b (Pacific Daylight Time)', home)).toBe('a b');
+  });
+
   it('removes time zone names and keeps other brackets', () => {
     expect(redact('09:00 GMT+0100 (Europe/Paris) (America/Argentina/Salta)', home)).toBe('09:00 GMT+0100');
     expect(redact('09:00 (Central European Standard Time) (twice)', home)).toBe('09:00 (twice)');

@@ -16,14 +16,14 @@ for await (const chunk of process.stdin) prompt += chunk;
 const print = (report) => console.log(JSON.stringify(report));
 const done = { session_id: 's-1', outcome: { status: 'completed' }, exit_classification: 'success' };
 if (prompt.includes('LIMIT')) {
-  print({ session_id: 's-2', outcome: { status: 'failed' }, exit_classification: 'error', error: 'quota exhausted; resets in 2h 5m (14:00)' });
-  process.exit(1);
+  process.stderr.write('error: quota exhausted; resets in 2h 48m (2026-12-22 04:00)\\n');
+  process.exitCode = 4;
 } else if (prompt.includes('HANG')) {
   const beat = prompt.split('HANG ')[1].trim();
   spawn(process.execPath, ['-e', 'setInterval(() => require("fs").appendFileSync(' + JSON.stringify(beat) + ', "."), 50)'], { stdio: 'inherit' });
   setInterval(() => {}, 1000);
 } else {
-  print({ ...done, final_text: 'hello', structured_output: { real: true }, usage: { session: { cost_usd: 0.25 } },
+  print({ ...done, final_text: 'hello', structured_output: { real: true }, usage: { session: { estimated_usd_micros: 250000 }, turn: { estimated_usd_micros: 100000 } },
     seen: null });
   process.stderr.write(JSON.stringify({ args: process.argv.slice(2), env: process.env, prompt }));
 }
@@ -64,7 +64,14 @@ describe('runTirion', () => {
   it('returns a usage limit with its reset time instead of failing', async () => {
     const result = await runTirion({ ...options('LIMIT'), now: () => Date.parse('2030-01-01T00:00:00Z') });
 
-    expect(result).toMatchObject({ ok: false, sessionId: 's-2', limit: { resetsAt: '2030-01-01T02:05:00.000Z' } });
+    // 2h 48m from now, plus a minute of slack.
+    expect(result).toMatchObject({ ok: false, limit: { resetsAt: '2030-01-01T02:49:00.000Z' } });
+  }, 30_000);
+
+  it('takes the cost of the turn when there is no session cost', async () => {
+    const script = join(dir, 'turn-only.mjs');
+    writeFileSync(script, "console.log(JSON.stringify({ final_text: 'x', usage: { turn: { estimated_usd_micros: 1500000 } } }));");
+    expect(await runTirion({ ...options('cost'), command: [script] })).toMatchObject({ ok: true, costUsd: 1.5 });
   }, 30_000);
 
   it('kills Tirion and everything it started when it overruns', async () => {
