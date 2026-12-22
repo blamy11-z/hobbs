@@ -50,3 +50,21 @@ describe('sticker turning limits from untrusted input', () => {
     expect(cleanPaper({ stickers: [{ k: 'star', x: 1, y: 1, r: 720 }, { k: 'star', x: 1, y: 1, r: -720 }] }).stickers.map((s) => s.r)).toEqual([180, -180]);
   });
 });
+
+describe('stroke ink from untrusted input', () => {
+  it('gives a stroke with no colour the first ink, so an uncoloured line does not jump to the second ink when the card opens', () => {
+    expect(cleanPaper({ strokes: [{ pts: [1, 2, 3, 4] }] }).strokes).toEqual([{ c: 0, pts: [1, 2, 3, 4] }]);
+  });
+  it('gives a stroke with a null colour the first ink, so a broken colour does not recolour the whole line', () => {
+    expect(cleanPaper({ strokes: [{ c: null, pts: [1, 2, 3, 4] }] }).strokes).toEqual([{ c: 0, pts: [1, 2, 3, 4] }]);
+  });
+  it('gives a stroke with a text colour the first ink, so a card sent with a word as its colour still opens in its intended ink', () => {
+    expect(cleanPaper({ strokes: [{ c: 'red', pts: [1, 2, 3, 4] }] }).strokes).toEqual([{ c: 0, pts: [1, 2, 3, 4] }]);
+  });
+  it('keeps a stroke with an explicit first ink on the first ink, so a stroke that was really drawn in it keeps its colour', () => {
+    expect(cleanPaper({ strokes: [{ c: 0, pts: [1, 2, 3, 4] }] }).strokes).toEqual([{ c: 0, pts: [1, 2, 3, 4] }]);
+  });
+  it('keeps a stroke drawn in the second ink in the second ink, so a valid colour is not overwritten by the fallback', () => {
+    expect(cleanPaper({ strokes: [{ c: 1, pts: [1, 2, 3, 4] }] }).strokes).toEqual([{ c: 1, pts: [1, 2, 3, 4] }]);
+  });
+});
