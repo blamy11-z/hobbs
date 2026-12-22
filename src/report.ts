@@ -443,9 +443,12 @@ function cut(value: string): string {
 }
 
 // The run number differs between cases that failed for the same cause.
-const cause = (reason: string) => reason.replace(/\s*\(run \d+ of \d+\)/g, '');
+// Trimmed in plain code: a pattern that starts with \s* backtracks over every long run of spaces.
+const cause = (reason: string) => reason.split(/\(run \d+ of \d+\)/)
+  .map((part, index, parts) => (index < parts.length - 1 ? part.trimEnd() : part)).join('');
 // The test name says enough; its path only pushes it out of the line.
-const withoutPaths = (reason: string) => reason.replace(/[^\s;,]*\.(?:test|spec)\.[cm]?[jt]sx? > /g, '');
+// Each word is taken whole and then looked at, so no word is scanned twice.
+const withoutPaths = (reason: string) => reason.replace(/[^\s;,]+(?: > )?/g, (word) => (/\.(?:test|spec)\.[cm]?[jt]sx? > $/.test(word) ? '' : word));
 const sentenceEnd = (value: string) => (/[.!?]$/.test(value) ? value : `${value}.`);
 
 function droppedLine(group: ReportCase[]): Line {

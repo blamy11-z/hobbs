@@ -121,6 +121,16 @@ describe('renderMarkdown', () => {
     expect(lines).toEqual(['- Gave up on 3 cases (`f1`, `f2`, `f3`): the tests failed: limits keeps 3.']);
   });
 
+  it('cleans a very long reason without backtracking', () => {
+    // The spaces caught the run number pattern, the unbroken word the test path pattern.
+    const reason = ' '.repeat(100_000) + 'a'.repeat(100_000);
+    const data = buildReport([event('case.dropped', { caseId: 'c', fn: 'open', reason })]);
+    const started = performance.now();
+    const page = renderMarkdown(data);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(page).toContain('Gave up on 1 case (`open`)');
+  });
+
   it('counts breaks caught on the side instead of calling them a failure', () => {
     const log = [
       ...events,
