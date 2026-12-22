@@ -76,5 +76,24 @@ describe('redact', () => {
   it('removes time zone names and keeps other brackets', () => {
     expect(redact('09:00 GMT+0100 (Europe/Paris) (America/Argentina/Salta)', home)).toBe('09:00 GMT+0100');
     expect(redact('09:00 (Central European Standard Time) (twice)', home)).toBe('09:00 (twice)');
+    expect(redact('a \t(Europe/Paris)(Etc/GMT+1) b\n (Pacific Daylight Time)', home)).toBe('a b\n');
+    expect(redact('((Europe/Paris)) (Central (Etc/UTC) Standard Time)', home)).toBe('()');
+  });
+
+  it.each([
+    ['a city zone', '(Europe/Paris'],
+    ['a long zone name', '(Central European Standard Time'],
+  ])('stays fast on a long run of blanks before %s that never closes', (_, tail) => {
+    const text = `${' '.repeat(200_000)}${tail}`;
+    const started = performance.now();
+    expect(redact(text, home)).toBe(text);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it('stays fast on many words in a bracket that is not a zone name', () => {
+    const text = `(${'A '.repeat(100_000)})`;
+    const started = performance.now();
+    expect(redact(text, home)).toBe(text);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });

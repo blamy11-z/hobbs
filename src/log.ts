@@ -8,10 +8,26 @@ export interface Log {
   events: Event[];
 }
 
+// Each is tested against the whole text between one pair of brackets.
 const ZONE_NAMES = [
-  /[ \t]*\((?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)\/[A-Za-z0-9_+\-/]+\)/g,
-  /[ \t]*\((?:[A-Z][A-Za-z.'-]* )+(?:Standard Time|Daylight Time|Summer Time|Universal Time)\)/g,
+  /^(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)\/[A-Za-z0-9_+\-/]+$/,
+  /^(?:[A-Z][A-Za-z.'-]* )+(?:Standard Time|Daylight Time|Summer Time|Universal Time)$/,
 ];
+
+// Also takes the spaces and tabs before the bracket. They are walked by hand: a regex that
+// starts with them rescans a long run of blanks from each of its positions.
+function removeZone(text: string, zone: RegExp): string {
+  let kept = '';
+  let from = 0;
+  for (const match of text.matchAll(/\([^()]*\)/g)) {
+    if (!zone.test(match[0].slice(1, -1))) continue;
+    let end = match.index;
+    while (end > from && (text[end - 1] === ' ' || text[end - 1] === '\t')) end -= 1;
+    kept += text.slice(from, end);
+    from = match.index + match[0].length;
+  }
+  return kept + text.slice(from);
+}
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -33,7 +49,7 @@ function redactHome(text: string, home: string): string {
 }
 
 export function redact(text: string, home: string = homedir()): string {
-  return ZONE_NAMES.reduce((result, zone) => result.replace(zone, ''), redactHome(text, home));
+  return ZONE_NAMES.reduce(removeZone, redactHome(text, home));
 }
 
 function redactValue(value: unknown): unknown {

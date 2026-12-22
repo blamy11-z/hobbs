@@ -34,6 +34,15 @@ describe('pushBranch', () => {
     }
     expect(calls).toEqual([]);
   });
+
+  it('rejects a leading sign only at the start, a colon or blank anywhere', async () => {
+    const { run, calls } = script(ok());
+    await pushBranch('hobbs/fix-a+b', { run });
+    for (const name of ['-a', '+a', 'a b', 'a\tb', 'a\n', 'hobbs/a:b']) {
+      await expect(pushBranch(name, { run })).rejects.toThrow('Not a branch name');
+    }
+    expect(calls).toHaveLength(1);
+  });
 });
 
 describe('ensurePullRequest', () => {

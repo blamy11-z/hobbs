@@ -44,7 +44,7 @@ function failure(command: string, args: string[], result: RunResult): Error {
 
 // Keeps a branch name from being read as an option or as a refspec.
 function checkBranch(branch: string): void {
-  if (branch === '' || /^[-+]|[:\s]/.test(branch)) throw new Error(`Not a branch name: ${branch}`);
+  if (branch === '' || /(?:^[-+])|[:\s]/.test(branch)) throw new Error(`Not a branch name: ${branch}`);
 }
 
 export async function pushBranch(branch: string, options: GitHubOptions = {}): Promise<void> {
