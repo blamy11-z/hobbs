@@ -73,4 +73,19 @@ describe('loading a parcel by id', () => {
     expect(late).toBe(early);
     expect(await hub.load(p.id)).toBe(early);
   });
+
+  it('a parcel loaded by its id can still be found by its open key after the saved copy is gone, so a recipient link keeps opening the same parcel', async () => {
+    const store = mapStore();
+    const writer = new Hub(store, () => 1000, 0);
+    const p = await writer.create('Mom', 'Anna');
+    writer.addLayer(p, 'Anna', {}, 'inside note');
+    writer.addLayer(p, 'Leo', {}, 'outside note');
+    writer.send(p, p.ownerKey);
+    await writer.flush();
+    const fresh = new Hub(store);
+    const loaded = await fresh.load(p.id);
+    expect(loaded?.id).toBe(p.id);
+    store.m.clear();
+    expect(await fresh.loadByOpen(p.openKey)).toBe(loaded);
+  });
 });
