@@ -1,0 +1,13 @@
+{
+  "repo": "blamy11-z/hobbs",
+  "sonarProject": "blamy11-z_hobbs",
+  "baseBranch": "main",
+  "targets": [{ "file": "sample/tear-here/shared/parcel.ts", "testDir": "sample/tear-here/tests" }],
+  "hours": 7,
+  "writerModel": "claude-sonnet-5-6",
+  "inspectorModel": "claude-haiku-5-5",
+  "testTimeoutMs": 20000,
+  "gateTimeoutMs": 600000,
+  "maxAttempts": 3,
+  "casesPerFunction": 3
+}
