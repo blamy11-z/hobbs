@@ -39,4 +39,38 @@ describe('loading a parcel by id', () => {
     expect(found === null).toBe(true);
     expect(JSON.stringify({ found })).toBe('{"found":null}');
   });
+
+  it('a parcel loaded from the store stays one object for every later load, so a page and a new request never hold different copies', async () => {
+    const store = mapStore();
+    const hub = new Hub(store, () => 1000, 0);
+    const p = await hub.create('Mom', 'Anna');
+    await hub.flush();
+    const fresh = new Hub(store);
+    const first = await fresh.load(p.id);
+    expect(await fresh.load(p.id)).toBe(first);
+    expect(await fresh.loadByOpen(p.openKey)).toBe(first);
+  });
+
+  it('two requests that load the same parcel at once both get the one object, so neither keeps editing a copy the other cannot see', async () => {
+    const store = mapStore();
+    const writer = new Hub(store, () => 1000, 0);
+    const p = await writer.create('Mom', 'Anna');
+    await writer.flush();
+    const waiting: Array<() => Promise<void>> = [];
+    const gated: Store = {
+      get: (k) => new Promise((resolve) => waiting.push(async () => resolve(await store.get(k)))),
+      set: store.set,
+    };
+    const hub = new Hub(gated);
+    const first = hub.load(p.id);
+    const second = hub.load(p.id);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(waiting.length).toBe(2);
+    await waiting[1]();
+    const early = await second;
+    await waiting[0]();
+    const late = await first;
+    expect(late).toBe(early);
+    expect(await hub.load(p.id)).toBe(early);
+  });
 });
