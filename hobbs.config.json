@@ -2,12 +2,110 @@
   "repo": "blamy11-z/hobbs",
   "sonarProject": "blamy11-z_hobbs",
   "baseBranch": "main",
-  "targets": [{ "file": "sample/tear-here/shared/parcel.ts", "testDir": "sample/tear-here/tests" }],
-  "hours": 7,
-  "writerModels": ["claude-haiku-5-5", "claude-sonnet-5-6"],
+  "targets": [
+    {
+      "file": "sample/ufo/src/parse.ts",
+      "testDir": "sample/ufo/test"
+    },
+    {
+      "file": "sample/ufo/src/query.ts",
+      "testDir": "sample/ufo/test"
+    },
+    {
+      "file": "sample/ufo/src/url.ts",
+      "testDir": "sample/ufo/test"
+    },
+    {
+      "file": "sample/ufo/src/utils.ts",
+      "testDir": "sample/ufo/test"
+    },
+    {
+      "file": "sample/ufo/src/encoding.ts",
+      "testDir": "sample/ufo/test"
+    },
+    {
+      "file": "sample/cookie-es/src/cookie/parse.ts",
+      "testDir": "sample/cookie-es/test"
+    },
+    {
+      "file": "sample/cookie-es/src/set-cookie/split.ts",
+      "testDir": "sample/cookie-es/test"
+    },
+    {
+      "file": "sample/cookie-es/src/_utils.ts",
+      "testDir": "sample/cookie-es/test"
+    },
+    {
+      "file": "sample/destr/src/index.ts",
+      "testDir": "sample/destr/test"
+    },
+    {
+      "file": "sample/scule/src/index.ts",
+      "testDir": "sample/scule/test"
+    },
+    {
+      "file": "sample/defu/src/defu.ts",
+      "testDir": "sample/defu/test"
+    },
+    {
+      "file": "sample/defu/src/_utils.ts",
+      "testDir": "sample/defu/test"
+    },
+    {
+      "file": "sample/pathe/src/_path.ts",
+      "testDir": "sample/pathe/test"
+    },
+    {
+      "file": "sample/pathe/src/utils.ts",
+      "testDir": "sample/pathe/test"
+    },
+    {
+      "file": "sample/pathe/src/_glob.ts",
+      "testDir": "sample/pathe/test"
+    },
+    {
+      "file": "sample/hookable/src/hookable.ts",
+      "testDir": "sample/hookable/test"
+    },
+    {
+      "file": "sample/hookable/src/utils.ts",
+      "testDir": "sample/hookable/test"
+    },
+    {
+      "file": "sample/hookable/src/debugger.ts",
+      "testDir": "sample/hookable/test"
+    }
+  ],
+  "hours": 10,
+  "writerModels": [
+    "claude-haiku-5-5",
+    "claude-sonnet-5-6"
+  ],
   "inspectorModel": "claude-haiku-5-5",
   "testTimeoutMs": 45000,
   "gateTimeoutMs": 600000,
   "maxAttempts": 3,
-  "casesPerFunction": 8
+  "casesPerFunction": 8,
+  "relief": [
+    {
+      "provider": "google",
+      "model": "gemini-3.5-flash-lite",
+      "keyVariable": "GOOGLE_API_KEY"
+    },
+    {
+      "provider": "google",
+      "model": "gemini-3.1-flash-lite",
+      "keyVariable": "GOOGLE_API_KEY"
+    },
+    {
+      "provider": "google",
+      "model": "gemini-3.6-flash",
+      "keyVariable": "GOOGLE_API_KEY"
+    },
+    {
+      "provider": "google",
+      "model": "gemini-3.8-flash",
+      "keyVariable": "GOOGLE_API_KEY"
+    }
+  ]
 }
