@@ -9,30 +9,27 @@ a report on your desk.
 
 Hobbs never edits your production code. It can only add tests.
 
-## What it did in one night
+## What it did in three nights
 
-| | December 22, 2026, times in UTC |
+| | December 22 and 23, 2026, times in UTC |
 |---|---|
-| **Found** | 441 breaks in one real file. The tests it shipped with noticed 263 and stayed green for the other 178 |
-| **Added** | [36 pull requests](https://github.com/blamy11-z/hobbs/pulls?q=is%3Apr+merged%3A%3C2026-12-22T20%3A00%3A00Z) with nothing but tests, each merged after a green SonarQube gate. Now 368 breaks are noticed. Before that night every test would have stayed green if [a 13th layer were accepted](https://github.com/blamy11-z/hobbs/pull/1), [strangers saw the gift](https://github.com/blamy11-z/hobbs/pull/15) or [a failed save dropped changes](https://github.com/blamy11-z/hobbs/pull/22) |
-| **Killed, then carried on** | The process was killed at 11:24:18, while Tirion was writing a test, and started again 14 seconds later. It repeated that one step and nothing before it. The test was merged at 11:26:38 as [pull request 9](https://github.com/blamy11-z/hobbs/pull/9) |
-| **Alone** | 8 hours and 31 minutes without a hand on it, from 11:24 to 19:56. It worked for two and a half of them and slept six, because the model's usage limit ran out twice. It woke up by itself |
+| **Found** | 178 of 441 small breaks in the server of a game that its tests did not notice. And 204 of 1,249 in seven open-source libraries that are installed 559 million times a week, although [their tests are good](sample/README.md) |
+| **Added** | [136 pull requests](https://github.com/blamy11-z/hobbs/pulls?q=is%3Apr+is%3Amerged) with nothing but tests, each merged after a green SonarQube gate. Of the 178, 7 are left. Of the 204, 43 are left. Now a test fails when [a 13th layer is accepted](https://github.com/blamy11-z/hobbs/pull/1), [strangers see the gift](https://github.com/blamy11-z/hobbs/pull/15) or [a `__proto__` key gets through](https://github.com/blamy11-z/hobbs/pull/96) |
+| **Killed, then carried on** | On the first night the process was killed at 11:24:18, while Tirion was writing a test, and started again 14 seconds later. It repeated that one step and nothing before it. The test was merged at 11:26:38 as [pull request 9](https://github.com/blamy11-z/hobbs/pull/9) |
+| **Alone** | 8 hours and 31 minutes on the first night, 8 hours and 30 minutes on the third. On the first it slept most of that time, because the model's usage limit ran out. On the third a spare model took over, and it slept 5 minutes |
 
-<a href="https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html"><picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/first-night-dark.svg">
-<img src="docs/first-night-light.svg" alt="441 pins, one for each break: 263 short, 105 tall and brass, 73 dots. Under them the night as a bar: work, waits and two stops." width="760">
+<a href="https://blamy11-z.github.io/hobbs/runs/2026-12-23T02-29-32-337Z/report.html"><picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/nights-dark.svg">
+<img src="docs/nights-light.svg" alt="441 pins, one for each break in the game: 263 short, 171 tall and brass, 7 dots. Under them three bars: the first night asleep for 9 h 21 min, the second for 3 h 7 min, the third for 5 min." width="760">
 </picture></a>
 
-One pin is one break. Short: the tests noticed it from the start. Brass: they notice it since that night. Dot: still
-missed. The bar below is the night: brass is work, grey is waiting for the model's usage limit, a gap is where the
-process was dead.
+One pin is one break in the game's code. Short: its tests noticed it from the start. Brass: they notice it since Hobbs was
+there. Dot: still missed. The bars are the nights: brass is work, grey is sleep, a gap is where the process was dead. The
+gaps of the third night are a story of their own: [one break ate all the memory](runs/README.md), 20 times in a row.
 
-**The second night** went on where the first had stopped: 27 more pull requests, and the tests now notice 434 of the 441
-breaks. The Writer cost $0.77. Of the seven left, four were judged harmless and three wait for a person.
-[Its report](https://blamy11-z.github.io/hobbs/runs/2026-12-22T20-54-54-805Z/report.html) names them.
-
-**[Open the morning report](https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html)** ·
-[the log](runs/2026-12-22T07-10-11-319Z/night-shift.log) · [check it in five minutes](JUDGES.md) ·
+**Morning reports: [third night](https://blamy11-z.github.io/hobbs/runs/2026-12-23T02-29-32-337Z/report.html)** ·
+[second](https://blamy11-z.github.io/hobbs/runs/2026-12-22T20-54-54-805Z/report.html) · [first](https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html) ·
+[all three nights side by side](runs/README.md) · [check it in five minutes](JUDGES.md) ·
 [SonarQube project](https://sonarcloud.io/summary/overall?id=blamy11-z_hobbs)
 
 Built with [Tirion](https://github.com/tirioncode/tirion), runs on [Omega](https://github.com/future-agi/omega),
@@ -137,12 +134,12 @@ Set `HOBBS_TIRION` if `tirion` is not on your `PATH`.
 
 ## What it was tried on
 
-`sample/tear-here` is the server part of [Tear Here](https://github.com/blamy11-z/tear-here), a small multiplayer
-game by the same author: one real file of 613 lines and the seven tests it shipped with. The copy was made for this
-project, so the crew can open pull requests here without touching the game.
+`sample/tear-here` is the server part of [Tear Here](https://github.com/blamy11-z/tear-here), a small multiplayer game by
+the same author: one file of 613 lines and the seven tests it shipped with. The other folders in [`sample/`](sample/README.md)
+are copies of seven MIT-licensed libraries by [UnJS](https://github.com/unjs), with their own tests. All of it was copied
+here so that the crew can open pull requests without touching anybody's project.
 
-The logs and reports of real runs are in [`runs/`](runs/). `events.jsonl` is the record, `night-shift.log` is the
-same thing for people, `report.html` is what waits in the morning.
+The three nights are in [`runs/`](runs/README.md), with everything that went wrong.
 
 ## What it does not do
 
