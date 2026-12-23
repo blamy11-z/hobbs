@@ -84,6 +84,7 @@ disk after every step:
 |---|---|
 | The process is killed | Start the same command again. It finds the unfinished run, logs how long it was down and which step was in flight, and repeats only that step |
 | The machine is busy and a test times out | Runs the tests again before it believes the failure |
+| A break makes the tests eat all the memory | The test run is stopped at 1 GB and the break counts as noticed. Should a break ever take Hobbs itself down twice, it is skipped and the report names it |
 | The model's usage limit is reached | A spare model from `relief` takes over at once. Only when all of them are at their limit does it log a `wait`, sleep until the first is back and repeat the step |
 | Tirion fails without writing anything | Waits 5 minutes and tries again. After three failures in a row it drops that case and moves on |
 | GitHub or SonarQube is down | Waits and retries. Pushing, opening and merging are safe to repeat. If SonarQube does not answer for 10 minutes three times, the case is dropped |

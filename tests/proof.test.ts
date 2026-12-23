@@ -42,7 +42,7 @@ afterEach(() => {
   rmSync(bench.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }, 180_000);
 
-const result = (failed: string[] = [], slow: string[] = []): TestRun => ({ ok: failed.length === 0, failed, slow, total: 2, ms: 1, timedOut: false, crashed: false, onlyTimeouts: false });
+const result = (failed: string[] = [], slow: string[] = []): TestRun => ({ ok: failed.length === 0, failed, slow, total: 2, ms: 1, timedOut: false, crashed: false, onlyTimeouts: false, outOfMemory: false });
 
 // Fails the new test only for the boundary break, as a real run would.
 const catchesBoundary: RunTests = async () => result(read('src/age.ts').includes('age > 18') ? ['tests/new.hobbs.test.ts > counts 18 as adult'] : []);

@@ -238,7 +238,7 @@ describe('runCase', () => {
 });
 
 describe('tryBreak', () => {
-  const green: TestRun = { ok: true, failed: [], slow: [], total: 1, ms: 1, timedOut: false, crashed: false, onlyTimeouts: false };
+  const green: TestRun = { ok: true, failed: [], slow: [], total: 1, ms: 1, timedOut: false, crashed: false, onlyTimeouts: false, outOfMemory: false };
   const red: TestRun = { ...green, ok: false, failed: ['tests/vote.test.ts > votes'] };
   const late: TestRun = { ...red, onlyTimeouts: true };
 
@@ -270,6 +270,12 @@ describe('tryBreak', () => {
     expect(seen[0]).not.toBe(SOURCE);
   });
 
+  it('counts a run that ran out of memory as one that never ends', async () => {
+    const greedy: TestRun = { ...green, ok: false, outOfMemory: true };
+
+    expect(await tryWith(greedy)).toMatchObject({ verdict: 'timeout', seen: { length: 1 } });
+  });
+
   it('runs a normal failure only once', async () => {
     expect(await tryWith(red)).toMatchObject({ verdict: 'caught', seen: { length: 1 } });
   });
@@ -281,7 +287,7 @@ describe('tryBreak', () => {
 
 describe('a timeout in the proof', () => {
   // Every failure on a break is a timeout; `again` says whether it also fails the second time.
-  const timeOut = (again: boolean) => {
+  const timeOut = (again: boolean, how: Partial<TestRun> = { onlyTimeouts: true }) => {
     const { runTests } = world.outside;
     const proofRuns: boolean[] = [];
     world.outside.runTests = async (...args) => {
@@ -290,7 +296,7 @@ describe('a timeout in the proof', () => {
       if (!args[3] || run.ok) return run;
       proofRuns.push(true);
       const second = proofRuns.length % 2 === 0;
-      return second && !again ? { ...run, ok: true, failed: [] } : { ...run, onlyTimeouts: true };
+      return second && !again ? { ...run, ok: true, failed: [] } : { ...run, ...how };
     };
     return proofRuns;
   };
@@ -301,6 +307,24 @@ describe('a timeout in the proof', () => {
     expect(await runCase(crew, c)).toBe('dropped');
 
     expect(crew.log.events.find((event) => event.kind === 'case.proved')).toMatchObject({ ok: false, catches: [] });
+    expect(proofRuns.length % 2).toBe(0);
+  }, 180_000);
+
+  it('gives a run that ran out of memory the same second look', async () => {
+    const proofRuns = timeOut(false, { outOfMemory: true, failed: [] });
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(crew.log.events.find((event) => event.kind === 'case.proved')).toMatchObject({ ok: false, catches: [] });
+    expect(proofRuns.length % 2).toBe(0);
+  }, 180_000);
+
+  it('is proof when the memory runs out twice, although no failing test is named', async () => {
+    const proofRuns = timeOut(true, { outOfMemory: true, failed: [] });
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(proofRuns.length).toBeGreaterThan(0);
     expect(proofRuns.length % 2).toBe(0);
   }, 180_000);
 

@@ -1,5 +1,8 @@
 import type { Event, Verdict } from './types.ts';
 
+// Why a break was skipped. The crew logs it and the report looks for it.
+export const TOOK_DOWN = 'took the shift down twice';
+
 export interface ReportBreak { id: string; file: string; line: number; column: number; fn: string; op: string; before: string; after: string }
 export interface ReportCase { id: string; file: string; fn: string; breaks: ReportBreak[]; caught: number; title?: string; url?: string; reason?: string }
 export type Pin = 'before' | 'tonight' | 'missed';
@@ -27,6 +30,8 @@ export interface Report {
   open: ReportCase[];
   waits: { at: string; ms: number; reason: string }[];
   crashes: { at: string; ms: number; step: string }[];
+  // Breaks that were skipped because Hobbs died on them.
+  tookDown: ReportBreak[];
   // Only when the shift was restarted at least once.
   longestStretch?: number;
   // Missed in the first sweep and caught now, without a merged case of their own.
@@ -58,6 +63,7 @@ interface State {
   breaks: Map<string, ReportBreak>;
   cases: Map<string, CaseState>;
   harmless: Set<string>;
+  tookDown: Set<string>;
   waits: Report['waits'];
   crashes: Report['crashes'];
   written: number[];
@@ -119,6 +125,7 @@ function breakTested(state: State, event: Event): void {
   const sweep = event.sweep === 'after' ? state.after : state.before;
   sweep.set(id, (event.verdict ?? data.verdict) as Verdict);
   state.newest.set(id, (event.verdict ?? data.verdict) as Verdict);
+  if (event.reason === TOOK_DOWN) state.tookDown.add(id);
 }
 
 function caseOpened(state: State, event: Event): void {
@@ -285,7 +292,7 @@ function sparesUsed(changes: Fields[], cases: CaseState[]): Report['spares'] {
 export function buildReport(events: Event[]): Report {
   const state: State = {
     before: new Map(), after: new Map(), newest: new Map(), openings: new Map(), breaks: new Map(), cases: new Map(),
-    harmless: new Set(), waits: [], crashes: [], written: [], unpriced: 0, spareRuns: 0, changes: [], ended: false,
+    harmless: new Set(), tookDown: new Set(), waits: [], crashes: [], written: [], unpriced: 0, spareRuns: 0, changes: [], ended: false,
   };
   events.forEach((_, index) => apply(state, events, index));
   const cases = [...state.cases.values()];
@@ -321,6 +328,7 @@ export function buildReport(events: Event[]): Report {
     open: cases.filter((item) => !item.merged && item.reason === undefined).map((item) => finished(state, item)),
     waits: state.waits,
     crashes: state.crashes,
+    tookDown: [...state.tookDown].flatMap((id) => state.breaks.get(id) ?? []),
     missed: missedIds.flatMap((id) => {
       const item = state.breaks.get(id);
       return item ? [{ ...item, harmless: state.harmless.has(id) }] : [];
@@ -612,6 +620,22 @@ function crashLine(value: Report['crashes'][number], from: string | undefined): 
   return [`Stopped during ${value.step}, down for ${duration(value.ms)}. Picked it up at ${back} UTC from that step.`];
 }
 
+// A step that kept stopping is one line: each stop on its own would bury everything else.
+function crashLines(crashes: Report['crashes'], from: string | undefined): Line[] {
+  return groupBy(crashes, (value) => value.step).map((group) => {
+    const first = group[0]!;
+    if (group.length === 1) return crashLine(first, from);
+    // From the moment it first stopped to the last time it was picked up.
+    const over = Date.parse(group.at(-1)!.at) - Date.parse(first.at) + first.ms;
+    const down = duration(total(group.map((value) => value.ms)));
+    return [`Stopped ${group.length} times in ${duration(over)} during ${first.step}, down for ${down} in all. Picked it up each time.`];
+  });
+}
+
+function tookDownLine(value: ReportBreak): Line {
+  return [`Skipped a break in ${value.file}, line ${value.line}: `, ...changed(value), '. It took the shift down twice.'];
+}
+
 function takeover({ spares, merged }: Report): string {
   const [first, ...others] = spares;
   if (!first) return '';
@@ -640,7 +664,8 @@ function wentWrong(data: Report): Line[] {
     ...limitLines(data),
     ...groupBy(dropped, (value) => cause(value.reason!)).map(droppedLine),
     ...data.reopened.map(reopenedLine),
-    ...data.crashes.map((value) => crashLine(value, data.from)),
+    ...crashLines(data.crashes, data.from),
+    ...data.tookDown.map(tookDownLine),
     ...waits.map((group) => [`Waited ${duration(total(group.map((value) => value.ms)))} in total, ${counted(group.length, 'time')}: ${sentenceEnd(cut(group[0]!.reason))}`]),
   ];
 }

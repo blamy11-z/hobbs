@@ -218,6 +218,22 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown(buildReport([...log, next]))).toContain('Picked it up at 2026-01-02 01:05 UTC from that step.');
   });
 
+  it('tells stops during the same step in one line', () => {
+    const stop = (time: string, step: string) => at(time, 'shift.resumed', { downMs: 60_000, inFlight: step });
+    const log = [at('00:00:00', 'shift.started'), stop('01:01:00', 'sweep before'), stop('01:10:00', 'sweep before'), stop('01:32:00', 'sweep before'), stop('02:00:00', 'sweep after')];
+    expect(bullets(renderMarkdown(buildReport(log)), 'What went wrong')).toEqual([
+      '- Stopped 3 times in 32 min 0 s during sweep before, down for 3 min 0 s in all. Picked it up each time.',
+      '- Stopped during sweep after, down for 1 min 0 s. Picked it up at 02:00 UTC from that step.',
+    ]);
+  });
+
+  it('names a break that took the shift down', () => {
+    const skipped = event('break.tested', { sweep: 'before', ...change('d'), verdict: 'invalid', reason: 'took the shift down twice' });
+    expect(bullets(renderMarkdown(buildReport([skipped])), 'What went wrong')).toEqual([
+      '- Skipped a break in src/a.ts, line 3: `a < b` becoming `a <= b`. It took the shift down twice.',
+    ]);
+  });
+
   it('tells how the night went and leaves the model limit out of what went wrong', () => {
     const log = [
       at('00:00:00', 'shift.started'),

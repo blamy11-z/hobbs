@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { git, openBench, type Bench } from './bench.ts';
 import { listBreaks } from './breaks.ts';
 import {
-  OUTSIDE_WAIT_MS, latestBase, loadCase, loadJson, outsideCall, runCase, saveJson, tryBreak,
+  OUTSIDE_WAIT_MS, latestBase, loadCase, loadJson, outsideCall, runCase, saveJson, testBreak,
   type Crew, type Outside,
 } from './crew.ts';
 import { openLog, readEvents, redact } from './log.ts';
@@ -120,12 +120,9 @@ async function sweepTarget(crew: Crew, bench: Bench, target: Target, round: Roun
   // With tests already red, every break would look caught.
   if (!(await testsPass(crew, bench, target.testDir))) throw new Error('the tests already fail on the base branch');
   for (const b of todo) {
-    const started = crew.outside.clock();
-    const verdict = await tryBreak(crew, bench, target.testDir, b);
     const seen = crew.log.events.some((event) => event.kind === 'break.tested' && event.id === b.id);
     const sweep = round.sweep ?? (seen ? 'after' : 'before');
-    const ms = crew.outside.clock() - started;
-    crew.log.append('break.tested', { sweep, round: round.name, ...b, verdict, ms });
+    const { verdict, ms } = await testBreak(crew, bench, target.testDir, b, { sweep, round: round.name });
     crew.print(`broke ${b.file}:${b.line} "${b.before}" to "${b.after}": ${verdict} (${(ms / 1000).toFixed(1)} s)`);
   }
 }

@@ -130,7 +130,7 @@ describe('runTests', () => {
   it('calls a file that does not load a crash', async () => {
     const bench = await openBench(root, 'a', 'HEAD');
     put(bench.dir, 'src/add.ts', 'export const add = (;\n');
-    expect(await runTests(bench, 'tests', 60_000)).toMatchObject({ ok: false, failed: [], crashed: true });
+    expect(await runTests(bench, 'tests', 60_000)).toMatchObject({ ok: false, failed: [], crashed: true, outOfMemory: false });
   }, 120_000);
 
   it('tells failures that are all timeouts from other failures', async () => {
@@ -155,6 +155,19 @@ describe('runTests', () => {
     expect(await only('tests/late.test.ts', 'tests/quote.test.ts')).toMatchObject({ onlyTimeouts: false });
     expect(await only('tests/late.test.ts', 'tests/broken.test.ts')).toMatchObject({ onlyTimeouts: false, crashed: true });
     expect(await only('tests/add.test.ts')).toMatchObject({ ok: true, onlyTimeouts: false });
+  }, 120_000);
+
+  it('stops a run that takes all its memory, in the workers too, and says so', async () => {
+    const bench = await openBench(root, 'a', 'HEAD');
+    put(bench.dir, 'tests/greedy.test.ts', [
+      "import { it } from 'vitest';",
+      "it('never stops pushing', () => { const all: number[][] = []; for (;;) all.push(new Array(1000).fill(1)); });",
+    ].join('\n'));
+
+    // A far smaller limit than in a shift, so that the loop is quick and harmless.
+    const run = await runTests(bench, 'tests', 60_000, ['tests/greedy.test.ts'], 128);
+
+    expect(run).toMatchObject({ ok: false, outOfMemory: true, timedOut: false, crashed: false, onlyTimeouts: false });
   }, 120_000);
 
   it('kills the whole process tree on timeout', async () => {

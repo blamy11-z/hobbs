@@ -2,16 +2,19 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { findProgram, pickEnv, SYSTEM_VARIABLES } from './programs.ts';
 
 // `base` is the commit the bench was reset to, so later diffs cannot drift when the branch moves.
 export interface Bench { root: string; name: string; dir: string; base: string }
-export interface TestRun { ok: boolean; failed: string[]; slow: string[]; total: number; ms: number; timedOut: boolean; crashed: boolean; onlyTimeouts: boolean }
+export interface TestRun { ok: boolean; failed: string[]; slow: string[]; total: number; ms: number; timedOut: boolean; crashed: boolean; onlyTimeouts: boolean; outOfMemory: boolean }
 export type RunTests = (bench: Bench, testDir: string, timeoutMs: number, only?: string[]) => Promise<TestRun>;
 
 // Well under vitest's own limit of 5 s per test, which a busy machine turns into a failure on correct code.
 export const SLOW_TEST_MS = 1000;
+// A break can make a loop allocate for ever, which would take all the memory of the computer and Hobbs with it.
+const MEMORY_LIMIT_MB = 1024;
 
 interface Assertion { fullName: string; status: string; duration?: number | null; failureMessages?: string[] | null }
 
@@ -137,16 +140,37 @@ function linkModules(root: string, dir: string): void {
   if (existsSync(target) && !existsSync(link)) symlinkSync(target, link, 'junction');
 }
 
-function testEnv(): NodeJS.ProcessEnv {
+function testEnv(memoryMb: number): NodeJS.ProcessEnv {
   // A model wrote these tests, so they get no secrets from our environment.
-  return { ...pickEnv(SYSTEM_VARIABLES), CI: 'true' };
+  // NODE_OPTIONS and not a flag of the command: the workers vitest starts must get the limit too.
+  return { ...pickEnv(SYSTEM_VARIABLES), CI: 'true', NODE_OPTIONS: `--max-old-space-size=${memoryMb}` };
 }
 
-function runProcess(args: string[], cwd: string, timeoutMs: number): Promise<{ code: number; timedOut: boolean }> {
+// V8 prints this as it ends a process at its limit, and vitest passes on what its workers print.
+const ranOut = (line: string) => line.startsWith('FATAL ERROR:') && line.includes('JavaScript heap out of memory');
+
+// Looked at line by line as it arrives, so that tests which print without end cost no memory here.
+function watchMemory(stream: Readable): () => boolean {
+  let rest = '';
+  let found = false;
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk: string) => {
+    const lines = (rest + chunk).split('\n');
+    found ||= lines.some(ranOut);
+    rest = lines.at(-1)!.slice(0, 1000);
+  });
+  return () => found;
+}
+
+interface Ended { code: number; timedOut: boolean; outOfMemory: boolean }
+
+function runProcess(args: string[], cwd: string, timeoutMs: number, memoryMb: number): Promise<Ended> {
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, args, {
-      cwd, env: testEnv(), stdio: 'ignore', shell: false, windowsHide: true, detached: process.platform !== 'win32',
+      cwd, env: testEnv(memoryMb), stdio: ['ignore', 'ignore', 'pipe'], shell: false, windowsHide: true,
+      detached: process.platform !== 'win32',
     });
+    const outOfMemory = watchMemory(child.stderr!);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -158,7 +182,14 @@ function runProcess(args: string[], cwd: string, timeoutMs: number): Promise<{ c
     });
     child.on('exit', (code) => {
       clearTimeout(timer);
-      done({ code: code ?? 1, timedOut });
+      // The last words may still be in the pipe. A process a test left behind can hold it open, so not for ever.
+      const finish = () => {
+        clearTimeout(grace);
+        child.stderr!.destroy();
+        done({ code: code ?? 1, timedOut, outOfMemory: !timedOut && code !== 0 && outOfMemory() });
+      };
+      const grace = setTimeout(finish, 2000);
+      child.once('close', finish);
     });
   });
 }
@@ -206,18 +237,22 @@ function summarize(report: Report | undefined, dir: string): Summary {
   return { failed, slow, total: report?.numTotalTests ?? 0, brokenFile, onlyTimeouts };
 }
 
-export async function runTests(bench: Bench, testDir: string, timeoutMs: number, only: string[] = []): Promise<TestRun> {
+export async function runTests(
+  bench: Bench, testDir: string, timeoutMs: number, only: string[] = [], memoryMb = MEMORY_LIMIT_MB,
+): Promise<TestRun> {
   const out = mkdtempSync(join(tmpdir(), 'hobbs-run-'));
   const file = join(out, 'report.json');
   const vitest = join(bench.dir, 'node_modules', 'vitest', 'vitest.mjs');
   const args = [vitest, 'run', ...only, '--root', bench.dir, '--dir', testDir, '--reporter=json', `--outputFile=${file}`];
   const started = Date.now();
   try {
-    const { code, timedOut } = await runProcess(args, bench.dir, timeoutMs);
+    const { code, timedOut, outOfMemory } = await runProcess(args, bench.dir, timeoutMs, memoryMb);
     const ms = Date.now() - started;
     const { failed, slow, total, brokenFile, onlyTimeouts } = summarize(readReport(file), bench.dir);
-    const crashed = !timedOut && (brokenFile || (code !== 0 && failed.length === 0));
-    return { ok: code === 0 && !timedOut && !crashed && total > 0, failed, slow, total, ms, timedOut, crashed, onlyTimeouts };
+    // A worker that ran out leaves its file failed without a failing test, which is not a file that does not load.
+    const crashed = !timedOut && !outOfMemory && (brokenFile || (code !== 0 && failed.length === 0));
+    const ok = code === 0 && !timedOut && !crashed && total > 0;
+    return { ok, failed, slow, total, ms, timedOut, crashed, onlyTimeouts, outOfMemory };
   } finally {
     rmSync(out, { recursive: true, force: true, maxRetries: 5 });
   }

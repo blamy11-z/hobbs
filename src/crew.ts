@@ -14,6 +14,7 @@ import { applyBreak, listBreaks } from './breaks.ts';
 import type { PullRequest } from './github.ts';
 import { redact, redactKeys, type Log } from './log.ts';
 import { prove, type Proof } from './proof.ts';
+import { TOOK_DOWN } from './report.ts';
 import type { Gate, Issue } from './sonar.ts';
 import { TirionLimitError, mainProvider, tirionModel, type TirionOptions, type TirionResult } from './tirion.ts';
 import type { Break, Case, Config, EventKind, Relief, Verdict } from './types.ts';
@@ -168,13 +169,52 @@ export async function tryBreak(crew: Crew, bench: Bench, testDir: string, b: Bre
   try {
     writeFileSync(path, applyBreak(source, b));
     const run = await crew.outside.runTests(bench, testDir, crew.config.testTimeoutMs);
-    if (run.timedOut) return 'timeout';
+    // Running out of memory turns any build red, just as never ending does.
+    if (run.timedOut || run.outOfMemory) return 'timeout';
     // A busy machine times tests out on any code. A break that makes a test wait forever fails again.
     if (run.onlyTimeouts) return (await crew.outside.runTests(bench, testDir, crew.config.testTimeoutMs)).ok ? 'missed' : 'caught';
     if (run.failed.length > 0) return 'caught';
     return run.ok ? 'missed' : 'invalid';
   } finally {
     writeFileSync(path, source);
+  }
+}
+
+// The breaks being tried and how often each was started, so that a restart knows what Hobbs died on.
+// Several, because a case picked up first may try its breaks before the interrupted sweep comes round again.
+function holdBreak(path: string, key: string, tries: number): void {
+  const held = loadJson<Record<string, number>>(path) ?? {};
+  if (tries > 0) held[key] = tries;
+  else delete held[key];
+  saveJson(path, held);
+}
+
+interface Tried { verdict: Verdict; ms: number }
+
+// Tries a break and logs its verdict. One that was in hand both times Hobbs died is not tried a third time.
+export async function testBreak(
+  crew: Crew, bench: Bench, testDir: string, b: Break, round: { sweep: 'before' | 'after'; round: string },
+): Promise<Tried> {
+  const path = join(crew.runDir, 'in-hand.json');
+  const key = `${round.round} ${b.id}`;
+  const tries = loadJson<Record<string, number>>(path)?.[key] ?? 0;
+  if (tries >= 2) {
+    const skipped: Tried = { verdict: 'invalid', ms: 0 };
+    crew.log.append('break.tested', { ...round, ...b, ...skipped, reason: TOOK_DOWN });
+    crew.print(`skipped ${b.file}:${b.line} "${b.before}" to "${b.after}": it ${TOOK_DOWN}`);
+    holdBreak(path, key, 0);
+    return skipped;
+  }
+  holdBreak(path, key, tries + 1);
+  try {
+    const started = crew.outside.clock();
+    const verdict = await tryBreak(crew, bench, testDir, b);
+    const ms = crew.outside.clock() - started;
+    crew.log.append('break.tested', { ...round, ...b, verdict, ms });
+    return { verdict, ms };
+  } finally {
+    // An error that Hobbs survives is not a way down.
+    holdBreak(path, key, 0);
   }
 }
 
@@ -543,11 +583,14 @@ async function write(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
 
 // The proof takes a red Hobbs test on broken code as a catch, so a timeout alone would pass it. It is wrapped here
 // to get the same second look. Only those runs name test files; the three runs on the real code stay strict.
+// A run out of memory names no failing test, so when it happens again the files that ran are named as failed.
 function secondLook(runTests: RunTests): RunTests {
   return async (...args) => {
     const run = await runTests(...args);
-    const onBreak = args[3] !== undefined;
-    return onBreak && run.onlyTimeouts ? runTests(...args) : run;
+    const files = args[3];
+    if (files === undefined || !(run.onlyTimeouts || run.outOfMemory)) return run;
+    const again = await runTests(...args);
+    return again.outOfMemory ? { ...again, failed: [...again.failed, ...files] } : again;
   };
 }
 
@@ -736,15 +779,14 @@ async function recheck(crew: Crew, state: CaseState): Promise<string | undefined
   for (const b of same) {
     // A verdict logged before a crash stands, so that the log and this decision can never disagree.
     let verdict = crew.log.events.find((event) => event.kind === 'break.tested' && event.id === b.id && event.round === round)?.verdict;
-    if (verdict === undefined) {
-      const started = crew.outside.clock();
-      verdict = await tryBreak(crew, bench, state.case.testDir, b);
-      // Without this line a caught break stays open in the log, and the same case is opened again and again.
-      crew.log.append('break.tested', { sweep: 'after', round, ...b, verdict, ms: crew.outside.clock() - started });
-    }
+    // Without a logged verdict a caught break stays open, and the same case is opened again and again.
+    verdict ??= (await testBreak(crew, bench, state.case.testDir, b, { sweep: 'after', round })).verdict;
     if (verdict === 'missed') missed.push(b);
   }
-  if (missed.length === 0) return 'already caught';
+  if (missed.length === 0) {
+    const skipped = crew.log.events.some((event) => event.kind === 'break.tested' && event.round === round && event.reason === TOOK_DOWN);
+    return skipped ? `a break ${TOOK_DOWN}` : 'already caught';
+  }
   state.case.breaks = missed;
   state.checked = true;
   save(crew, state);

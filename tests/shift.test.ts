@@ -65,7 +65,7 @@ describe('startShift', () => {
     // The test written for canVote notices the breaks of isChild too.
     world.outside.runTests = async (bench, testDir, timeoutMs) => {
       const side = /<= 13|< 14/.test(readFileSync(join(bench.dir, FILE), 'utf8')) && existsSync(join(bench.dir, 'tests/can-vote.hobbs.test.ts'));
-      return side ? { ok: false, failed: ['side'], slow: [], total: 1, ms: 1, timedOut: false, crashed: false, onlyTimeouts: false } : runTests(bench, testDir, timeoutMs);
+      return side ? { ok: false, failed: ['side'], slow: [], total: 1, ms: 1, timedOut: false, crashed: false, onlyTimeouts: false, outOfMemory: false } : runTests(bench, testDir, timeoutMs);
     };
 
     const { runDir, events } = await run();
@@ -133,6 +133,65 @@ describe('startShift', () => {
 
     expect(of(events, 'case.opened').map((event) => (event.case as { fn: string }).fn)).toEqual(['canVote', 'isChild']);
   }, 180_000);
+});
+
+describe('a break that takes Hobbs down', () => {
+  // Never settles on the chosen run of broken code, which is what a dead process looks like from the log.
+  const dieOn = (dies: (source: string) => boolean) => {
+    const { runTests } = world.outside;
+    const state = { deaths: 0, onDeath: () => {} };
+    world.outside.runTests = async (bench, testDir, timeoutMs) => {
+      // Twice only: a later round tries the break anew, and would die on it again.
+      if (state.deaths >= 2 || !dies(readFileSync(join(bench.dir, FILE), 'utf8'))) return runTests(bench, testDir, timeoutMs);
+      state.deaths += 1;
+      state.onDeath();
+      return new Promise<never>(() => {});
+    };
+    const untilDeath = async () => {
+      const died = new Promise<void>((done) => { state.onDeath = done; });
+      void run();
+      await died;
+    };
+    return { state, untilDeath };
+  };
+
+  const skippedIn = (events: Event[]) => of(events, 'break.tested').filter((event) => event.reason !== undefined);
+
+  it('is skipped by a sweep after the second time, and the rest is still tried', async () => {
+    const { state, untilDeath } = dieOn((source) => source.includes('return undefined'));
+    await untilDeath();
+    await untilDeath();
+    const lines: string[] = [];
+
+    const { events } = await startShift(CONFIG, { root: world.root, outside: world.outside, print: (line) => lines.push(line) });
+
+    const skipped = skippedIn(events).filter((event) => event.round === 'before');
+    expect(skipped).toMatchObject([{ verdict: 'invalid', reason: 'took the shift down twice' }]);
+    expect(lines.filter((line) => line.startsWith('skipped '))).toHaveLength(1);
+    expect(of(events, 'break.tested').filter((event) => event.round === 'before')).toHaveLength(3);
+    expect(events.at(-1)?.kind).toBe('shift.ended');
+    expect(state.deaths).toBe(2);
+  }, 120_000);
+
+  it('is skipped by the recheck of a case after the second time', async () => {
+    let armed = false;
+    const { state, untilDeath } = dieOn((source) => armed && source.includes('> 18'));
+    const { runTests } = world.outside;
+    // Only from the case on, so that the first sweep gets through.
+    world.outside.runTests = async (bench, testDir, timeoutMs) => {
+      armed ||= bench.name === 'prover';
+      return runTests(bench, testDir, timeoutMs);
+    };
+    await untilDeath();
+    await untilDeath();
+
+    const { events } = await run();
+
+    expect(skippedIn(events)).toMatchObject([{ verdict: 'invalid', reason: 'took the shift down twice' }]);
+    expect(String(skippedIn(events)[0]?.round)).toMatch(/^recheck:/);
+    expect(events.at(-1)?.kind).toBe('shift.ended');
+    expect(state.deaths).toBe(2);
+  }, 120_000);
 });
 
 describe('sweepOnce', () => {
