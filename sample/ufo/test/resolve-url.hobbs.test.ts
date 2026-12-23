@@ -120,3 +120,24 @@ describe("resolveURL merged query that is empty", () => {
     });
   }
 });
+
+describe("resolveURL merged query that encodes to one character", () => {
+  const tests = [
+    {
+      name: "keeps a lone bare key as ?a when the base query holds only empty pairs, so a flag from the link is not dropped",
+      args: ["/?&", "?a"],
+      out: "/?a",
+    },
+    {
+      name: "keeps a flag already on the base when the input repeats it alone, so the link still carries the flag",
+      args: ["/?a", "?a"],
+      out: "/?a",
+    },
+  ];
+
+  for (const t of tests) {
+    test(t.name, () => {
+      expect(resolveURL(...t.args)).toBe(t.out);
+    });
+  }
+});
