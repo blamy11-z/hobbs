@@ -43,3 +43,31 @@ describe("cookie.parse(str) trailing fragments without '='", () => {
     expect(parse("foo=bar; foo")).toEqual({ foo: "bar" });
   });
 });
+
+describe("cookie.parse(str) bare names before a semicolon", () => {
+  it("should keep the cookie after a bare name so a stray word is not merged into the next cookie's name and that cookie is not lost", () => {
+    expect(parse("a;b=1")).toEqual({ b: "1" });
+  });
+
+  it("should keep cookies on both sides of a bare name so a word in the middle of a header does not hide the cookies around it", () => {
+    expect(parse("foo=1; stray; bar=2")).toEqual({ foo: "1", bar: "2" });
+  });
+
+  it("should keep the cookie after several bare names so consecutive stray words do not swallow every cookie that follows", () => {
+    expect(parse("x;y;z=1")).toEqual({ z: "1" });
+  });
+});
+
+describe("cookie.parse(str) empty value right after a skipped bare name", () => {
+  it("should keep an empty-valued cookie right after a bare name so a cookie a user cleared is not lost", () => {
+    expect(parse("a;b=;c=1")).toEqual({ b: "", c: "1" });
+  });
+
+  it("should keep a valued cookie right after a bare name so the cookie following a stray word keeps its value", () => {
+    expect(parse("a;b=x;c=1")).toEqual({ b: "x", c: "1" });
+  });
+
+  it("should keep repeated empty-valued cookies after a bare name when allowMultiple is set so every value a user sent is returned", () => {
+    expect(parse("a;b=;b=2", { allowMultiple: true })).toEqual({ b: ["", "2"] });
+  });
+});
