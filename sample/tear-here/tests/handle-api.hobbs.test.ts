@@ -66,3 +66,67 @@ describe('sending routes', () => {
     expect(typeof sent.data.openKey).toBe('string');
   });
 });
+
+describe('open and health routes', () => {
+  it('the health check still answers ok with its counts, so an uptime monitor sees a live server', async () => {
+    const hub = new Hub(null);
+    const h = await call(hub, 'GET', '/api/health');
+    expect(h.status).toBe(200);
+    expect(h.data).toEqual({ ok: true, parcels: 0, live: 0, store: 'memory' });
+  });
+
+  it('an unknown address answers Not found, so a mistyped link is not mistaken for a missing parcel', async () => {
+    const hub = new Hub(null);
+    const g = await call(hub, 'GET', '/api/nothing-here');
+    expect(g.status).toBe(404);
+    expect(g.data.error).toBe('Not found.');
+  });
+
+  it('a GET on the bare parcels address answers Not found, so the list of parcels is never exposed', async () => {
+    const hub = new Hub(null);
+    const g = await call(hub, 'GET', '/api/parcels');
+    expect(g.status).toBe(404);
+    expect(g.data.error).toBe('Not found.');
+  });
+
+  it('an unknown sub-address of a real parcel answers Not found, so the sender is not told the parcel is missing when it is not', async () => {
+    const { hub, id } = await parcelWithLayers();
+    const g = await call(hub, 'GET', `/api/parcels/${id}/bogus`);
+    expect(g.status).toBe(404);
+    expect(g.data.error).toBe('Not found.');
+    const p = await call(hub, 'POST', `/api/parcels/${id}/bogus`, {});
+    expect(p.status).toBe(404);
+    expect(p.data.error).toBe('Not found.');
+  });
+
+  it('the open address with no key answers Not found, so a recipient link cut short shows a clear error', async () => {
+    const hub = new Hub(null);
+    const g = await call(hub, 'GET', '/api/open');
+    expect(g.status).toBe(404);
+    expect(g.data.error).toBe('Not found.');
+  });
+
+  it('a POST to the open address answers Not found, so the open view is only ever read, never changed through it', async () => {
+    const { hub, id, ownerKey } = await parcelWithLayers();
+    const sent = await call(hub, 'POST', `/api/parcels/${id}/send`, { ownerKey });
+    const p = await call(hub, 'POST', `/api/open/${sent.data.openKey}`, {});
+    expect(p.status).toBe(404);
+    expect(p.data.error).toBe('Not found.');
+  });
+
+  it('a GET with a real open key shows the opened parcel with its wrappers, so the recipient can read it after sending', async () => {
+    const { hub, id, ownerKey } = await parcelWithLayers();
+    const sent = await call(hub, 'POST', `/api/parcels/${id}/send`, { ownerKey });
+    const o = await call(hub, 'GET', `/api/open/${sent.data.openKey}`);
+    expect(o.status).toBe(200);
+    expect(o.data.wrappers).toEqual(['Anna', 'Leo']);
+    expect(JSON.stringify(o.data)).not.toContain(ownerKey);
+  });
+
+  it('a GET with an unknown open key says the parcel does not exist, so a wrong link is explained instead of showing someone else\'s parcel', async () => {
+    const hub = new Hub(null);
+    const g = await call(hub, 'GET', '/api/open/doesnotexist');
+    expect(g.status).toBe(404);
+    expect(g.data.error).toBe('This parcel does not exist. Check the link.');
+  });
+});
