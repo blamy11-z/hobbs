@@ -49,3 +49,17 @@ describe("normalizeString dot-prefixed segments before '..'", () => {
     expect(normalizeString(".a/.b/..", false)).toBe(".a");
   });
 });
+
+describe("normalizeString lone dot after a removed segment", () => {
+  it("ignores a lone '.' right after a removed segment, so 'a/../.' with allowAboveRoot does not invent a '..' parent reference", () => {
+    expect(normalizeString("a/../.", true)).toBe("");
+  });
+
+  it("keeps the path after a removed segment and a lone '.', so 'a/../././b' with allowAboveRoot resolves to 'b' and not '../b'", () => {
+    expect(normalizeString("a/../././b", true)).toBe("b");
+  });
+
+  it("ignores a lone '.' between a removed segment and a later segment, so 'a/.././b' with allowAboveRoot resolves to 'b' and not '../b'", () => {
+    expect(normalizeString("a/.././b", true)).toBe("b");
+  });
+});
