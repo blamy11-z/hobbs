@@ -52,3 +52,71 @@ describe("resolveURL hash override", () => {
     });
   }
 });
+
+describe("resolveURL bare question mark in an input", () => {
+  const tests = [
+    {
+      name: "does not add a dangling ? when the only input is a bare ?, so a link returned unchanged stays clean",
+      args: ["/a", "?"],
+      out: "/a",
+    },
+    {
+      name: "does not add a dangling ? when a joined input ends in a bare ?, so the joined link has no empty query",
+      args: ["/a", "b?"],
+      out: "/a/b",
+    },
+    {
+      name: "keeps the base query text as typed when joining a path, so escaped parameters are not decoded and re-encoded",
+      args: ["/a?q=%41", "b"],
+      out: "/a/b?q=%41",
+    },
+  ];
+
+  for (const t of tests) {
+    test(t.name, () => {
+      expect(resolveURL(...t.args)).toBe(t.out);
+    });
+  }
+});
+
+describe("resolveURL input query when the base has none", () => {
+  const tests = [
+    {
+      name: "copies a bare key from the input as typed, so a flag parameter does not become flag= when joined",
+      args: ["/a", "?flag"],
+      out: "/a?flag",
+    },
+    {
+      name: "copies the input query verbatim, so an escaped value is not silently decoded to A",
+      args: ["/a", "?q=%41"],
+      out: "/a?q=%41",
+    },
+    {
+      name: "keeps the input's parameter order and repeated keys as written, so a link's query is not reordered",
+      args: ["/a", "?b=1&a=2&b=3"],
+      out: "/a?b=1&a=2&b=3",
+    },
+  ];
+
+  for (const t of tests) {
+    test(t.name, () => {
+      expect(resolveURL(...t.args)).toBe(t.out);
+    });
+  }
+});
+
+describe("resolveURL merged query that is empty", () => {
+  const tests = [
+    {
+      name: "drops the ? when the merged query is empty, so a link whose parameters cancel out ends at its path",
+      args: ["/a?&", "?&"],
+      out: "/a",
+    },
+  ];
+
+  for (const t of tests) {
+    test(t.name, () => {
+      expect(resolveURL(...t.args)).toBe(t.out);
+    });
+  }
+});
