@@ -3,6 +3,8 @@ import type { Event, Verdict } from './types.ts';
 export interface ReportBreak { id: string; file: string; line: number; column: number; fn: string; op: string; before: string; after: string }
 export interface ReportCase { id: string; file: string; fn: string; breaks: ReportBreak[]; caught: number; title?: string; url?: string; reason?: string }
 export type Pin = 'before' | 'tonight' | 'missed';
+// kept and added are the pins of the file, so that its bar cannot disagree with the picture.
+export interface FileCount { file: string; breaks: number; before: number; now: number; tests: number; kept: number; added: number }
 export interface Report {
   tested: number;
   noticedBefore: number;
@@ -13,6 +15,13 @@ export interface Report {
   // Undefined when cases were written but none of them logged a price.
   cost?: number;
   unpriced: number;
+  // Runs of a spare model, whose price nobody can know.
+  spareRuns: number;
+  // In the order the files were first tested.
+  files: FileCount[];
+  // Models that ran into their usage limit, and the spares that stood in with the tests each wrote.
+  limits: { model: string; times: number }[];
+  spares: { model: string; tests: number }[];
   merged: ReportCase[];
   dropped: ReportCase[];
   open: ReportCase[];
@@ -34,7 +43,11 @@ export interface Report {
 interface CaseState {
   id: string; file: string; fn: string; title?: string; url?: string; reason?: string;
   breakIds: string[]; catches: string[]; merged: boolean;
+  // Who wrote each attempt, and who wrote the one that was merged.
+  writers: Map<unknown, Writer>; lastWriter?: Writer; writer?: Writer;
 }
+
+interface Writer { model: string; spare: boolean }
 
 interface State {
   before: Map<string, Verdict>;
@@ -49,6 +62,8 @@ interface State {
   crashes: Report['crashes'];
   written: number[];
   unpriced: number;
+  spareRuns: number;
+  changes: Fields[];
   ended: boolean;
   startedAt?: string;
   endedAt?: string;
@@ -88,7 +103,7 @@ function caseFor(state: State, data: Fields): CaseState {
   const id = text(data.caseId, text(nested.id, text(data.case, text(data.id))));
   let found = state.cases.get(id);
   if (!found) {
-    found = { id, file: '', fn: '', breakIds: [], catches: [], merged: false };
+    found = { id, file: '', fn: '', breakIds: [], catches: [], merged: false, writers: new Map() };
     state.cases.set(id, found);
   }
   found.file = text(nested.file, text(data.file, found.file));
@@ -117,6 +132,7 @@ function caseOpened(state: State, event: Event): void {
 function caseMerged(state: State, event: Event): void {
   const item = caseFor(state, event);
   item.merged = true;
+  item.writer = item.writers.get(event.attempt) ?? item.lastWriter;
   // A recheck that saw the break missed is older than the merge, so the proof stands in again.
   for (const id of item.catches) if (state.after.get(id) === 'missed') state.after.delete(id);
 }
@@ -136,8 +152,13 @@ function caseProved(state: State, event: Event): void {
 }
 
 function caseWritten(state: State, event: Event): void {
-  caseFor(state, event);
-  if (typeof event.costUsd === 'number' && Number.isFinite(event.costUsd)) state.written.push(event.costUsd);
+  const item = caseFor(state, event);
+  // Only a spare is logged with its provider.
+  const writer = { model: text(event.model), spare: text(event.provider) !== '' };
+  item.writers.set(event.attempt, writer);
+  item.lastWriter = writer;
+  if (writer.spare) state.spareRuns += 1;
+  else if (typeof event.costUsd === 'number' && Number.isFinite(event.costUsd)) state.written.push(event.costUsd);
   else state.unpriced += 1;
 }
 
@@ -171,6 +192,7 @@ function apply(state: State, events: Event[], index: number): void {
     case 'case.gate': caseFor(state, event); break;
     case 'case.merged': caseMerged(state, event); break;
     case 'case.dropped': caseFor(state, event).reason = text(event.reason, text(event.reasons, 'no reason logged')); break;
+    case 'model.changed': state.changes.push(event); break;
     case 'wait': waited(state, event, events[index + 1]); break;
     case 'shift.resumed': resumed(state, event, events[index - 1]); break;
     case 'shift.ended': state.ended = true; state.endedAt = event.t; break;
@@ -228,10 +250,42 @@ function reopened(state: State): Report['reopened'] {
     .map(([id, at]) => ({ ...(state.breaks.get(id) ?? toBreak({ id })), times: at.length, from: at[0]!, to: at.at(-1)! }));
 }
 
+function fileCounts(state: State, ids: string[], pins: Pin[], merged: ReportCase[]): FileCount[] {
+  const fileOf = (id: string) => state.breaks.get(id)?.file ?? '';
+  const found = ids.map((id, index) => ({ id, file: fileOf(id), pin: pins[index]! })).filter((value) => value.file !== '');
+  // A map remembers when each break was first tested; the pins are in source order instead.
+  const order = [...state.before.keys()].map(fileOf);
+  return groupBy(found, (value) => value.file)
+    .sort((a, b) => order.indexOf(a[0]!.file) - order.indexOf(b[0]!.file))
+    .map((group) => ({
+      file: group[0]!.file,
+      breaks: group.length,
+      before: group.filter((value) => noticed(state.before.get(value.id))).length,
+      now: group.filter((value) => value.pin !== 'missed').length,
+      tests: merged.filter((value) => value.file === group[0]!.file).length,
+      kept: group.filter((value) => value.pin === 'before').length,
+      added: group.filter((value) => value.pin === 'tonight').length,
+    }));
+}
+
+function limitsHit(changes: Fields[]): Report['limits'] {
+  const hit = changes.filter((value) => value.reason === 'limit');
+  return groupBy(hit, (value) => text(value.from)).map((group) => ({ model: text(group[0]!.from), times: group.length }));
+}
+
+function sparesUsed(changes: Fields[], cases: CaseState[]): Report['spares'] {
+  // The first limit without a spare's provider is the model that was asked for.
+  const main = changes.find((value) => value.reason === 'limit' && value.fromProvider === undefined)?.from;
+  const took = changes.filter((value) => value.reason !== 'back' && (value.toProvider !== undefined || value.to !== main));
+  const wrote = cases.flatMap((item) => (item.merged && item.writer?.spare ? [item.writer.model] : []));
+  const names = new Set([...took.map((value) => text(value.to)), ...wrote].filter(Boolean));
+  return [...names].map((model) => ({ model, tests: wrote.filter((name) => name === model).length }));
+}
+
 export function buildReport(events: Event[]): Report {
   const state: State = {
     before: new Map(), after: new Map(), newest: new Map(), openings: new Map(), breaks: new Map(), cases: new Map(),
-    harmless: new Set(), waits: [], crashes: [], written: [], unpriced: 0, ended: false,
+    harmless: new Set(), waits: [], crashes: [], written: [], unpriced: 0, spareRuns: 0, changes: [], ended: false,
   };
   events.forEach((_, index) => apply(state, events, index));
   const cases = [...state.cases.values()];
@@ -244,6 +298,8 @@ export function buildReport(events: Event[]): Report {
   const missed = new Set(missedIds);
   const from = state.startedAt ?? events[0]?.t;
   const to = state.ended ? state.endedAt : events.at(-1)?.t;
+  const pins = ids.map((id) => pinFor(state, id, missed));
+  const merged = cases.filter((item) => item.merged).map((item) => finished(state, item));
   return {
     tested: ids.length,
     noticedBefore: ids.filter((id) => noticed(state.before.get(id))).length,
@@ -256,7 +312,11 @@ export function buildReport(events: Event[]): Report {
     reopened: reopened(state),
     cost: state.written.length === 0 && state.unpriced > 0 ? undefined : total(state.written),
     unpriced: state.unpriced,
-    merged: cases.filter((item) => item.merged).map((item) => finished(state, item)),
+    spareRuns: state.spareRuns,
+    files: fileCounts(state, ids, pins, merged),
+    limits: limitsHit(state.changes),
+    spares: sparesUsed(state.changes, cases),
+    merged,
     dropped: cases.filter((item) => !item.merged && item.reason !== undefined).map((item) => finished(state, item)),
     open: cases.filter((item) => !item.merged && item.reason === undefined).map((item) => finished(state, item)),
     waits: state.waits,
@@ -265,7 +325,7 @@ export function buildReport(events: Event[]): Report {
       const item = state.breaks.get(id);
       return item ? [{ ...item, harmless: state.harmless.has(id) }] : [];
     }),
-    pins: ids.map((id) => pinFor(state, id, missed)),
+    pins,
     pinned: ids.map((id) => state.breaks.get(id) ?? toBreak({ id })),
   };
 }
@@ -274,7 +334,7 @@ export function buildReport(events: Event[]): Report {
 type Part = string | { code: string } | { link: string; label: string };
 type Line = Part[];
 interface Folded { summary: string; lines: Line[] }
-interface Section { title: string; empty: string; lines: Line[]; more?: Folded }
+interface Section { title: string; empty: string; lines: Line[]; more?: Folded; files?: FileCount[] }
 
 const GREETING = 'Good morning.';
 const SIGN_OFF = 'Hobbs. I only add tests. Your code is as you left it.';
@@ -285,6 +345,9 @@ const REASON_LENGTH = 160;
 const EXAMPLES = 3;
 const MAX_RANGES = 8;
 const MODULE = '(module)';
+// Longer file names are cut in the middle, so that a phone never scrolls sideways.
+const LABEL_LENGTH = 40;
+const CELL_LENGTH = 24;
 // The kinds of break that are easiest to understand come first; numbers say the least.
 const CLEAREST = ['condition', 'return', 'call', 'logic', 'not'];
 
@@ -315,6 +378,11 @@ function times(data: Report): string {
 }
 
 function price(data: Report): string {
+  const spare = data.spareRuns > 0 ? ` plus ${counted(data.spareRuns, 'run')} on spare models` : '';
+  return `${mainPrice(data)}${spare}`;
+}
+
+function mainPrice(data: Report): string {
   if (data.cost === undefined) return 'the Writer\'s cost was not logged';
   const amount = `$${data.cost.toFixed(2)}`;
   return data.unpriced > 0 ? `the Writer cost at least ${amount}` : `the Writer cost ${amount}`;
@@ -337,16 +405,18 @@ function titleOf(value: ReportCase): string {
 }
 
 // The title as a link, then the function; without a title the function is the link.
-function caseName(value: ReportCase): Line {
+function caseName(value: ReportCase, showFile: boolean): Line {
   const title = titleOf(value);
   const fallback = value.fn || value.file || value.id;
   const head: Line = value.url ? [{ link: value.url, label: title || fallback }] : [title || { code: fallback }];
-  return title && value.fn ? [...head, ': ', named(value.fn)] : head;
+  const name = title && value.fn ? [...head, ': ', named(value.fn)] : head;
+  // Without a function the name may already be the file.
+  return showFile && value.fn && value.file ? [...name, ` in ${value.file}`] : name;
 }
 
-function mergedLine(value: ReportCase): Line {
+function mergedLine(value: ReportCase, showFile: boolean): Line {
   const catches = value.caught > 0 ? [`, catches ${counted(value.caught, 'break')}`] : [];
-  return [...caseName(value), ...catches];
+  return [...caseName(value, showFile), ...catches];
 }
 
 function groupBy<T>(values: T[], key: (value: T) => string): T[][] {
@@ -383,7 +453,7 @@ function changed(value: ReportBreak): Line {
 }
 
 const linesOf = (group: ReportBreak[]) => `${new Set(group.map((value) => value.line)).size === 1 ? 'line' : 'lines'} ${ranges(group.map((value) => value.line))}`;
-const manyFiles = (data: Report) => new Set(data.missed.map((value) => value.file)).size > 1;
+const manyFiles = (data: Report) => data.files.length > 1;
 
 function groupLine(group: ReportBreak[], showFile: boolean): Line {
   const example = [...group].sort((a, b) => clarity(a) - clarity(b) || a.before.length - b.before.length)[0]!;
@@ -418,7 +488,7 @@ function needs(data: Report): Line[] {
     .sort((a, b) => b.length - a.length);
   const showFile = manyFiles(data);
   const lines = [
-    ...prs.map((value) => ['Open, not merged: ', ...caseName(value)]),
+    ...prs.map((value) => ['Open, not merged: ', ...caseName(value, showFile)]),
     ...groups.map((group) => groupLine(group, showFile)),
   ];
   const tail = constants.length > 0 ? [constantsLine(constants, showFile)] : [];
@@ -473,7 +543,8 @@ function sideLines(side: number): Line[] {
 
 function noticedSection(data: Report): Section {
   // The sort is stable, so equal cases stay in log order.
-  const ranked = [...data.merged].sort((a, b) => b.caught - a.caught || bestClarity(a) - bestClarity(b)).map(mergedLine);
+  const ranked = [...data.merged].sort((a, b) => b.caught - a.caught || bestClarity(a) - bestClarity(b))
+    .map((value) => mergedLine(value, manyFiles(data)));
   const rest = ranked.slice(NOTICED_LINES);
   return {
     title: 'What your tests notice now',
@@ -525,19 +596,38 @@ function waitingFor(data: Report): string {
 
 function nightSentence(data: Report): string {
   const time = night(data);
-  if (!time) return '';
+  // A night with spare models may have no sleep to tell of.
+  if (!time || !happened(time.slept)) return '';
   const parts: string[] = [];
   if (happened(time.worked)) parts.push(`worked ${duration(time.worked)}`);
-  if (happened(time.slept)) parts.push(`slept ${duration(time.slept)} ${waitingFor(data)}`);
+  parts.push(`slept ${duration(time.slept)} ${waitingFor(data)}`);
   if (happened(time.down)) parts.push(`was down ${duration(time.down)}`);
   const sentence = parts.join(', ');
-  return sentence && `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
+  return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
 }
 
 function crashLine(value: Report['crashes'][number], from: string | undefined): Line {
   const sameDay = value.at.slice(0, 10) === from?.slice(0, 10);
   const back = sameDay ? value.at.slice(11, 16) : when(value.at);
   return [`Stopped during ${value.step}, down for ${duration(value.ms)}. Picked it up at ${back} UTC from that step.`];
+}
+
+function takeover({ spares, merged }: Report): string {
+  const [first, ...others] = spares;
+  if (!first) return '';
+  const all = `of the ${counted(merged.length, 'test')}`;
+  if (others.length === 0) return ` ${first.model} took over and wrote ${first.tests} ${all}.`;
+  const each = spares.map((spare) => `${spare.model} wrote ${spare.tests}`).join(', ');
+  return ` Spare models took over: ${each} ${all}.`;
+}
+
+function limitLines(data: Report): Line[] {
+  if (data.limits.length === 0) return [];
+  const hit = data.limits.map(({ model, times }, index) => {
+    const verb = index === 0 ? ' ran into its usage limit' : '';
+    return `${model}${verb} ${counted(times, 'time')}`;
+  });
+  return [[`${hit.join(', ')}.${takeover(data)}`]];
 }
 
 function wentWrong(data: Report): Line[] {
@@ -547,6 +637,7 @@ function wentWrong(data: Report): Line[] {
   const told = happened(night(data)?.slept ?? 0);
   const waits = groupBy(data.waits.filter((value) => !told || value.reason !== MODEL_LIMIT), (value) => value.reason);
   return [
+    ...limitLines(data),
     ...groupBy(dropped, (value) => cause(value.reason!)).map(droppedLine),
     ...data.reopened.map(reopenedLine),
     ...data.crashes.map((value) => crashLine(value, data.from)),
@@ -567,6 +658,7 @@ function shrugged(data: Report): Line[] {
 function sections(data: Report): Section[] {
   return [
     { title: 'Needs you', empty: 'Nothing. Enjoy the coffee.', lines: needs(data) },
+    ...(manyFiles(data) ? [{ title: 'File by file', empty: '', lines: [], files: data.files }] : []),
     { title: 'What went wrong', empty: 'Nothing went wrong.', lines: wentWrong(data) },
     noticedSection(data),
     { title: 'Judged harmless', empty: 'Nothing was judged harmless.', lines: shrugged(data) },
@@ -606,7 +698,24 @@ function markdownPart(part: Part): string {
 const bullets = (lines: Line[]) => lines.map((line) => `- ${line.map(markdownPart).join('')}`).join('\n');
 const folded = (summary: string, content: string) => `<details>\n<summary>${summary}</summary>\n\n${content}\n\n</details>`;
 
+const FILE_HEADS = ['file', 'breaks', 'noticed before', 'noticed now', 'new tests'];
+
+// The files, then their sums.
+function withSums(files: FileCount[]): FileCount[] {
+  const sum = (key: Exclude<keyof FileCount, 'file'>) => total(files.map((value) => value[key]));
+  return [...files, { file: 'all', breaks: sum('breaks'), before: sum('before'), now: sum('now'), tests: sum('tests'), kept: sum('kept'), added: sum('added') }];
+}
+
+const numbers = (value: FileCount) => [value.breaks, value.before, value.now, value.tests];
+
+function markdownFiles(files: FileCount[]): string {
+  const row = (cells: (string | number)[]) => `| ${cells.join(' | ')} |`;
+  const body = withSums(files).map((value) => row([markdownText(value.file), ...numbers(value)]));
+  return [row(FILE_HEADS), row(FILE_HEADS.map(() => '---')), ...body].join('\n');
+}
+
 function markdownSection(section: Section): string {
+  if (section.files) return `## ${section.title}\n\n${markdownFiles(section.files)}`;
   const open = `## ${section.title}\n\n${bullets(section.lines) || section.empty}`;
   return section.more ? `${open}\n\n${folded(section.more.summary, bullets(section.more.lines))}` : open;
 }
@@ -639,7 +748,32 @@ function htmlPart(part: Part): string {
 
 const htmlItems = (lines: Line[]) => lines.map((line) => `<li>${line.map(htmlPart).join('')}</li>`).join('\n');
 
+// Cut by characters, so that no surrogate pair is split.
+function middle(value: string, room: number): string {
+  const chars = [...value];
+  if (chars.length <= room) return value;
+  const tail = Math.floor((room - 1) / 2);
+  return `${chars.slice(0, room - 1 - tail).join('')}…${chars.slice(-tail).join('')}`;
+}
+
+function shareBar({ breaks, kept, added }: FileCount): string {
+  const rect = (kind: string, start: number, count: number) =>
+    `<rect class="${kind}" x="${((start / breaks) * 100).toFixed(2)}" y="0" width="${((count / breaks) * 100).toFixed(2)}" height="4"/>`;
+  return `<svg viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">${rect('was', 0, kept)}${rect('added', kept, added)}</svg>`;
+}
+
+function htmlFiles(files: FileCount[]): string {
+  const body = withSums(files).map((value) => {
+    const name = `<span title="${escapeHtml(value.file)}">${escapeHtml(middle(value.file, CELL_LENGTH))}</span>`;
+    const cells = numbers(value).map((count) => `<td>${count}</td>`).join('');
+    return `<tr><td>${name}${shareBar(value)}</td>${cells}</tr>`;
+  });
+  const head = FILE_HEADS.map((title) => `<th>${title}</th>`).join('');
+  return `<table class="files">\n<thead><tr>${head}</tr></thead>\n<tbody>${body.join('\n')}</tbody>\n</table>`;
+}
+
 function htmlSection(section: Section): string {
+  if (section.files) return `<section><h2>${section.title}</h2>\n${htmlFiles(section.files)}</section>`;
   const items = htmlItems(section.lines);
   const content = items ? `<ul>${items}</ul>` : `<p>${section.empty}</p>`;
   const more = section.more ? `\n<details>\n<summary>${section.more.summary}</summary>\n<ul>${htmlItems(section.more.lines)}</ul>\n</details>` : '';
@@ -673,19 +807,40 @@ function pinTitle(value: ReportBreak, pin: Pin, showFile: boolean): string {
   return `${where}: ${changed(value).map(plain).join('')}, ${PIN_WORDS[pin]}`;
 }
 
-function picture({ pins, pinned }: Report): string {
+interface Pinned { pin: Pin; value: ReportBreak }
+
+const pinsPerRow = (pins: number) => Math.ceil(pins / Math.ceil(pins / MAX_PER_ROW));
+
+function pinSvg(group: Pinned[], width: number, title: string, showFile: boolean): string {
+  const perRow = pinsPerRow(group.length);
+  const shapes = group.map(({ pin, value }, index) => pinShape(pin, (index % perRow) * PIN_STEP + 2.5, Math.floor(index / perRow) * ROW_HEIGHT + 18, pinTitle(value, pin, showFile)));
+  return `<svg viewBox="0 0 ${width} ${Math.ceil(group.length / perRow) * ROW_HEIGHT}" role="img"><title>${escapeHtml(title)}</title>
+${shapes.join('')}
+</svg>`;
+}
+
+function fileSvg(group: Pinned[], width: number): string {
+  const { file } = group[0]!.value;
+  const title = `${counted(group.length, 'break')} in ${file}, in source order.`;
+  return `<p class="file" title="${escapeHtml(file)}">${escapeHtml(middle(file, LABEL_LENGTH))}</p>
+${pinSvg(group, width, title, true)}`;
+}
+
+function picture(data: Report): string {
+  const { pins, pinned } = data;
   if (pins.length === 0) return '';
-  const showFile = new Set(pinned.map((value) => value.file)).size > 1;
   const count = (kind: Pin) => pins.filter((pin) => pin === kind).length;
   const legend = `Short pin: noticed from the start (${count('before')}). Tall brass pin: noticed since tonight (${count('tonight')}). Dot: still missed (${count('missed')}).`;
-  const rowCount = Math.ceil(pins.length / MAX_PER_ROW);
-  const perRow = Math.ceil(pins.length / rowCount);
-  const shapes = pins.map((pin, index) => pinShape(pin, (index % perRow) * PIN_STEP + 2.5, Math.floor(index / perRow) * ROW_HEIGHT + 18, pinTitle(pinned[index]!, pin, showFile)));
-  const size = `${Math.max(perRow, MIN_PER_ROW) * PIN_STEP} ${rowCount * ROW_HEIGHT}`;
+  const all = pins.map((pin, index) => ({ pin, value: pinned[index]! }));
+  // Source order keeps the pins of one file together.
+  const groups = manyFiles(data) ? groupBy(all, ({ value }) => value.file) : [all];
+  // One width for every file, so that the pins keep the same spacing.
+  const width = Math.max(MIN_PER_ROW, ...groups.map((group) => pinsPerRow(group.length))) * PIN_STEP;
+  const drawn = manyFiles(data)
+    ? groups.map((group) => fileSvg(group, width))
+    : [pinSvg(all, width, `${counted(pins.length, 'break')} in source order. ${legend}`, false)];
   return `<figure>
-<svg viewBox="0 0 ${size}" role="img"><title>${counted(pins.length, 'break')} in source order. ${legend}</title>
-${shapes.join('')}
-</svg>
+${drawn.join('\n')}
 <figcaption>${legend}</figcaption>
 </figure>\n`;
 }
@@ -777,6 +932,15 @@ th:first-child { width: 3rem; }
 th:nth-child(2) { width: 28%; }
 `;
 
+// Only a page with more than one file needs these.
+const FILE_STYLE = `.file { color: var(--quiet); font-size: .75rem; margin-top: .5rem; }
+.files th:first-child { width: auto; }
+.files th:nth-child(n+2) { width: 3.25rem; }
+.files svg { height: .25rem; margin-top: .2rem; }
+.was { fill: var(--quiet); }
+.added { fill: var(--brass); }
+`;
+
 export function renderHtml(data: Report): string {
   return `<!doctype html>
 <html lang="en">
@@ -785,7 +949,7 @@ export function renderHtml(data: Report): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Hobbs report</title>
-<style>${STYLE}</style>
+<style>${STYLE}${manyFiles(data) ? FILE_STYLE : ''}</style>
 </head>
 <body>
 <main>

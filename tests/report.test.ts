@@ -243,6 +243,86 @@ describe('renderMarkdown', () => {
   });
 });
 
+describe('more than one file', () => {
+  const long = `src/${'deeply/'.repeat(8)}nested-module-name.ts`;
+  const on = (id: string, file: string, verdict: string) =>
+    event('break.tested', { sweep: 'before', ...change(id), file, fn: `fn${id}`, verdict });
+  // The long name is tested first, although src/a.ts sorts before it.
+  const log = [
+    on('z1', long, 'caught'), on('z2', long, 'missed'),
+    on('a1', 'src/a.ts', 'missed'), on('a2', 'src/a.ts', 'missed'), on('a3', 'src/a.ts', 'invalid'),
+    event('case.opened', { case: { id: 'm', file: 'src/a.ts', fn: 'fna1', breaks: [{ ...change('a1'), fn: 'fna1' }] } }),
+    event('case.proved', { caseId: 'm', ok: true, catches: ['a1'] }),
+    event('case.merged', { caseId: 'm', url, title: 'Notice when a breaks' }),
+    event('case.pr', { caseId: 'o', file: long, fn: 'open', url }),
+  ];
+  const data = buildReport(log);
+  const markdown = renderMarkdown(data);
+  const html = renderHtml(data);
+
+  it('adds a table by file, after what needs you, in the order first tested', () => {
+    expect(markdown.indexOf('## Needs you')).toBeLessThan(markdown.indexOf('## File by file'));
+    expect(markdown.indexOf('## File by file')).toBeLessThan(markdown.indexOf('## What went wrong'));
+    expect(part(markdown, 'File by file').split('\n').slice(2)).toEqual([
+      `| ${long} | 2 | 1 | 1 | 0 |`, '| src/a.ts | 2 | 0 | 1 | 1 |', '| all | 4 | 1 | 2 | 1 |',
+    ]);
+    expect(html).toContain('<rect class="was" x="0.00" y="0" width="50.00" height="4"/>');
+    expect(html).toContain('<rect class="added" x="0.00" y="0" width="50.00" height="4"/>');
+    expect(html).toContain('<span title="all">all</span>');
+  });
+
+  it('starts a new row of pins for every file, under its name cut in the middle', () => {
+    const figure = html.slice(html.indexOf('<figure>'), html.indexOf('</figure>'));
+    expect(figure.match(/<svg viewBox="0 0 300 24"/g)).toHaveLength(2);
+    expect(figure.match(/<figcaption>/g)).toHaveLength(1);
+    expect(figure).toContain('>src/deeply/deeply/de…sted-module-name.ts</p>');
+    expect(html).toContain('>src/deeply/d…ule-name.ts</span>');
+  });
+
+  it('names the file wherever a line names a function', () => {
+    expect(part(markdown, 'Needs you')).toContain(`[open](<${url}>) in ${long}`);
+    expect(part(markdown, 'Needs you')).toContain('`fna2` in src/a.ts: 1 missed break');
+    expect(part(markdown, 'What your tests notice now')).toContain('`fna1` in src/a.ts, catches 1 break');
+  });
+
+  it('changes nothing for one file', () => {
+    const page = renderHtml(buildReport(events));
+    expect(renderMarkdown(buildReport(events))).not.toContain('File by file');
+    expect(page).not.toMatch(/class="files?"|\.files/);
+  });
+});
+
+describe('spare models', () => {
+  const limit = (from: string, to: string, reason = 'limit') => event('model.changed', { from, to, reason, toProvider: to === 'haiku' ? undefined : 'p' });
+  const written = (id: string, model: string, provider?: string, attempt = 1) => event('case.written', { caseId: id, attempt, model, provider, costUsd: 0.5 });
+  const merge = (id: string) => event('case.merged', { caseId: id, attempt: 1 });
+  const wrong = (log: Event[]) => bullets(renderMarkdown(buildReport(log)), 'What went wrong');
+
+  it('says how often the limit was hit and who wrote the tests instead', () => {
+    const log = [limit('haiku', 'gemini'), limit('gemini', 'haiku', 'back'), limit('haiku', 'gemini'), written('1', 'haiku'), merge('1'), written('2', 'gemini', 'p'), merge('2')];
+    expect(wrong(log)).toEqual(['- haiku ran into its usage limit 2 times. gemini took over and wrote 1 of the 2 tests.']);
+    expect(wrong([limit('haiku', 'gemini', 'failed')])).toEqual([]);
+  });
+
+  it('names several spares with their numbers, by the merged attempt', () => {
+    const log = [
+      limit('haiku', 'gemini'), limit('gemini', 'llama'),
+      written('1', 'gemini', 'p'), written('1', 'llama', 'p', 2), merge('1'), written('2', 'llama', 'p'), merge('2'),
+    ];
+    expect(wrong(log)).toEqual(['- haiku ran into its usage limit 1 time, gemini 1 time. Spare models took over: gemini wrote 1, llama wrote 1 of the 2 tests.']);
+  });
+
+  it('does not price the runs of a spare', () => {
+    const page = renderMarkdown(buildReport([written('1', 'haiku'), written('2', 'gemini', 'p')]));
+    expect(page).toContain('the Writer cost $0.50 plus 1 run on spare models');
+  });
+
+  it('leaves out the sentence about sleeping when nobody slept', () => {
+    const log = [event('shift.started'), event('shift.ended')];
+    expect(renderMarkdown(buildReport(log))).not.toContain('Worked');
+  });
+});
+
 describe('renderHtml', () => {
   const page = renderHtml(buildReport(events));
 
