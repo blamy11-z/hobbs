@@ -48,4 +48,24 @@ describe("createDebugger", () => {
     expect(console.time).toBeCalledWith("hook");
     expect(console.timeLog).toBeCalledWith("hook", []);
   });
+
+  it("should stop all timing and group output after `close` so a closed debugger does not keep logging hook calls", async () => {
+    const debug = createDebugger(hooks, { inspect: true, group: true });
+    debug.close();
+    await hooks.callHook("hook");
+    for (const l of consoleMethods) {
+      expect(console[l]).not.toBeCalled();
+    }
+  });
+
+  it("should not print hook end timing after `close` so the console is not flooded by a debugger the user already stopped", async () => {
+    const debug = createDebugger(hooks);
+    await hooks.callHook("hook");
+    expect(console.timeEnd).toBeCalledTimes(1);
+    debug.close();
+    vi.clearAllMocks();
+    await hooks.callHook("hook");
+    expect(console.timeEnd).not.toBeCalled();
+    expect(console.timeLog).not.toBeCalled();
+  });
 });
