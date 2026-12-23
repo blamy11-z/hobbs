@@ -42,3 +42,32 @@ describe("defu prototype pollution guards", () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });
+
+describe("defu nested base objects without a plain-object default", () => {
+  it("should keep a nested object's null and undefined fields when no default exists at that key", () => {
+    const result = defu({ a: { x: null, y: undefined, z: 1 } }, {});
+    expect(result).toStrictEqual({ a: { x: null, y: undefined, z: 1 } });
+  });
+
+  it("should keep a nested object's null fields when the default at that key is a number", () => {
+    const result = defu({ a: { x: null, z: 1 } }, { a: 123 });
+    expect(result).toStrictEqual({ a: { x: null, z: 1 } });
+  });
+
+  it("should keep a nested object's null fields when the default at that key is an array", () => {
+    const result = defu({ a: { x: null, z: 1 } }, { a: ["d"] });
+    expect(result).toStrictEqual({ a: { x: null, z: 1 } });
+  });
+
+  it("should keep a nested object's own __proto__ key when no default exists at that key", () => {
+    const result = defu({ a: JSON.parse('{"__proto__":{"b":1},"keep":2}') }, {});
+    expect(Object.keys(result.a)).toEqual(["__proto__", "keep"]);
+    expect(result.a.keep).toBe(2);
+  });
+
+  it("should keep a nested object's own constructor key when the default at that key is a number", () => {
+    const result = defu({ a: JSON.parse('{"constructor":"kept","z":1}') }, { a: 123 });
+    expect(result.a.constructor).toBe("kept");
+    expect(Object.keys(result.a)).toEqual(["constructor", "z"]);
+  });
+});
