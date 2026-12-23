@@ -31,3 +31,20 @@ describe("splitSetCookieString comma without space", () => {
     expect(splitSetCookieString(["a=1,b=2"])).toStrictEqual(["a=1", "b=2"]);
   });
 });
+
+describe("splitSetCookieString doubled comma", () => {
+  it("should split a doubled comma into two cookies so the second cookie is not merged into the first", () => {
+    expect(splitSetCookieString("a=1,,b=2")).toHaveLength(2);
+    expect(splitSetCookieString("a=1,,b=2")[1]).toBe("b=2");
+  });
+
+  it("should split every cookie joined by a doubled comma so no cookie is lost in a merged string", () => {
+    expect(splitSetCookieString("a=1,,b=2,,c=3")).toHaveLength(3);
+    expect(splitSetCookieString("a=1,,b=2,,c=3")[2]).toBe("c=3");
+  });
+
+  it("should split a doubled comma after a cookie with params so the next cookie keeps its own name", () => {
+    expect(splitSetCookieString("a=1;Path=/,,b=2;Path=/")).toHaveLength(2);
+    expect(splitSetCookieString("a=1;Path=/,,b=2;Path=/")[1]).toBe("b=2;Path=/");
+  });
+});
