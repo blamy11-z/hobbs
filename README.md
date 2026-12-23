@@ -155,7 +155,7 @@ same thing for people, `report.html` is what waits in the morning.
 
 ## AI tools used
 
-- **Tirion** wrote the code in `src/` and `tests/`, session by session, from written tasks. It also fixed all ten issues
+- **Tirion** wrote the code in `src/` and `tests/`, session by session, from written tasks. It also fixed all eleven issues
   SonarQube found in that code. [Every task, session and commit](docs/tirion/README.md) is in the repository. It is also
   the crew's Writer and the model behind the Inspector.
 - **Claude Code** was used for planning, reviewing Tirion's work, a few small edits, this README and the demo video.

@@ -29,7 +29,7 @@ The Writer, the Inspector, GitHub and the SonarQube gate are stand-ins in this c
 - **SonarQube must pass the exact commit.** `src/sonar.ts`, `readGate` compares the analyzed commit with the pushed one. Every [pull request](https://github.com/blamy11-z/hobbs/pull/1) has a "SonarCloud Code Analysis" check. [This list](https://sonarcloud.io/api/project_pull_requests/list?project=blamy11-z_hobbs) shows the commit and the gate for each one.
 - **A red gate goes back to the Writer.** `src/crew.ts`, `rejection` and `sonarRules`. All 36 gates of this run were green, so only a test shows this: `tests/crew.test.ts`, "sends a red gate back to the Writer with the finding".
 - **Tirion wrote Hobbs itself.** [Every task, session and commit](docs/tirion/README.md), word for word.
-- **SonarQube checks Hobbs' own code too.** The gate of `main` was red from 00:03 to 05:40, until Tirion had fixed the first seven findings. It found 10 issues so far, and Tirion fixed all 10 ([which session fixed which](docs/tirion/README.md#what-sonarqube-found-in-our-own-code)): [project](https://sonarcloud.io/summary/overall?id=blamy11-z_hobbs), [issue list](https://sonarcloud.io/api/issues/search?componentKeys=blamy11-z_hobbs).
+- **SonarQube checks Hobbs' own code too.** The gate of `main` was red from 00:03 to 05:40, until Tirion had fixed the first seven findings. It found 11 issues so far, and Tirion fixed all 11 ([which session fixed which](docs/tirion/README.md#what-sonarqube-found-in-our-own-code)): [project](https://sonarcloud.io/summary/overall?id=blamy11-z_hobbs), [issue list](https://sonarcloud.io/api/issues/search?componentKeys=blamy11-z_hobbs).
 
 ## 2. Omega (25)
 

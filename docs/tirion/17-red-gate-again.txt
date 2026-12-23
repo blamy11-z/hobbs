@@ -1,0 +1,5 @@
+SonarQube turned the quality gate of main red again. One finding: typescript:S6959 in src/crew.ts line 417, "Add an initial value to this \"reduce()\" call."
+
+It is firstBack(), which picks the model that is free first. An empty list cannot happen there today, but nothing in the code says so, and reduce() would throw in the middle of the night. Fix the cause so that the function is right for every list it can be given, without changing what the crew does. Look at the rest of the code around the spare models for the same mistake. Edit only src/crew.ts, and tests/crew.test.ts if a test is worth having. Do not run git commands that change this repository.
+
+Finish only when `node node_modules/typescript/bin/tsc --noEmit` passes. Do not run the whole crew test file, it takes minutes: run it with `-t spare` (or the name the spare model tests share).

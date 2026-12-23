@@ -1,0 +1,13 @@
+From tonight a shift works on 18 files from seven projects, not on one. The morning report (src/report.ts, renderMarkdown and renderHtml) must show that at a glance.
+
+Edit only src/report.ts and tests/report.test.ts. Do not run git commands that change this repository, do not touch runs/ or any folder outside this repository. Real input with one file: runs/2026-12-22T07-10-11-319Z/events.jsonl. For many files make up events in the tests.
+
+1. When the breaks come from more than one file, a new section "File by file" comes right after "Needs you": a table with one row per file, in the order the files were first tested: file, breaks, noticed before, noticed now, and new tests (merged pull requests). In HTML each row also has a thin bar (inline SVG, in the colours of the pins): the share noticed before in the quiet colour, the share added tonight in brass, the rest left empty. A last row "all" has the sums. With one file there is no such section and nothing else changes.
+2. With more than one file the picture of the pins starts a new row for every file, with the file's name as a small quiet label above its first row. The caption stays one for the whole picture. The page must not scroll sideways at 390 px: long file names are cut in the middle, the table keeps to the width.
+3. In "Needs you" and "What your tests notice now" a line that names a function also names its file when there is more than one file (today only some of them do).
+4. A new kind of event is 'model.changed' with { from, to, reason: 'limit' | 'failed' | 'back', until }. Add one line to "What went wrong" when there is at least one with reason 'limit': "claude-haiku-5-5 ran into its usage limit 2 times. gemini-3.5-flash took over and wrote 9 of the 31 tests." Count tests by the `model` of case.written of the attempt that was merged. With several spares name each with its number. The sentence about sleeping under the headline stays, and is left out when the crew did not sleep.
+5. The price: runs of a spare cost nothing we can know. When a case.written has a `provider`, do not add its costUsd, and say after the amount "plus N runs on spare models".
+
+Keep the existing look, no JavaScript, light and dark. Keep functions short (cognitive complexity 15 or less, no nested ternaries, no regular expression that can backtrack), comments say why, no new dependencies, erasable TypeScript only. Add unit tests for every point.
+
+Finish only when `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vitest/vitest.mjs run --dir tests tests/report.test.ts` pass, and when rendering the real one-file input to a temporary folder gives exactly the report.md that is in its run folder now.
