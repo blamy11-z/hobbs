@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Hub, handleApi, type Store } from '../shared/parcel.ts';
 
 const memStore = (): Store => {
@@ -147,5 +147,20 @@ describe('open and health routes', () => {
     await call(hub, 'POST', '/api/parcels', { to: 'Mom', from: 'Anna' });
     const h = await call(hub, 'GET', '/api/health');
     expect(h.data).toEqual({ ok: true, parcels: 1, live: 0, store: 'blobs' });
+  });
+});
+
+describe('unexpected failures', () => {
+  it('a crash inside the server answers 500 with a generic message, so monitors see a server failure and the sender sees no internal details', async () => {
+    const hub = new Hub(null);
+    const { id } = (await call(hub, 'POST', '/api/parcels', { to: 'Mom', from: 'Anna' })).data;
+    hub.load = async () => {
+      throw new Error('disk on fire');
+    };
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const g = await call(hub, 'GET', `/api/parcels/${id}`);
+    spy.mockRestore();
+    expect(g.status).toBe(500);
+    expect(g.data).toEqual({ error: 'Something went wrong on our side. Try again.' });
   });
 });
