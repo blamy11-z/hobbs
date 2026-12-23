@@ -57,4 +57,24 @@ describe("Hookable.callHookWith", () => {
     await expect(hooks.callHookWith(asyncCaller, "test", [])).resolves.toBe("done");
     expect(before).toHaveBeenCalledTimes(1);
   });
+
+  it("returns the caller's synchronous result to the caller when no hooks are registered, so code that reads a value from a hooked call still gets that value", () => {
+    const hooks = new Hookable();
+    const value = { total: 3 };
+    const caller = () => value;
+    expect(hooks.callHookWith(caller, "test", [])).toBe(value);
+  });
+
+  it("returns the caller's synchronous result when before- and after-hooks both wrap the call, so instrumentation never swallows the value a caller depends on", () => {
+    const hooks = new Hookable();
+    const before = vi.fn();
+    const after = vi.fn();
+    hooks.beforeEach(before);
+    hooks.afterEach(after);
+    const value = [1, 2];
+    const caller = () => value;
+    expect(hooks.callHookWith(caller, "test", [])).toBe(value);
+    expect(before).toHaveBeenCalledTimes(1);
+    expect(after).toHaveBeenCalledTimes(1);
+  });
 });
