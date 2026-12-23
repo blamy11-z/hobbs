@@ -61,7 +61,11 @@ There is one `case.judged` line for this case: the Inspector was not asked again
 - **The morning report** is [`report.md`](runs/2026-12-22T07-10-11-319Z/report.md) and [a page](https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html). It starts with what needs a person, then says what went wrong. We improved its layout the same evening and rendered it again from the same, unchanged `events.jsonl`.
 - **What would stop a team today.** Hobbs merges by pushing to the base branch (`src/github.ts`, `mergeIntoBase`). We have not tried it on a protected branch that requires a human review. Model-written tests get no tokens in their environment, but they are not in a sandbox.
 
-## What went wrong in this run
+## The second night
+
+[`runs/2026-12-22T20-54-54-805Z/`](runs/2026-12-22T20-54-54-805Z/), same file, 20:54Z to 06:41Z: 27 more pull requests, 434 of 441 breaks noticed. It starts at 371 and not at 368: the laptop was busy with other work, and three tests that timed out counted as a catch. Since then Hobbs runs the tests again before it believes a timeout. The work was done at 02:38Z. At 03:17Z, while it only watched for new commits, an outside guard stopped the process because the laptop was out of memory, and the next start closed the shift.
+
+## What went wrong in the first run
 
 - **07:10Z, first start.** 441 breaks, the shipped tests noticed 263. At 07:17Z the model's usage limit ran out. Hobbs slept until 10:40Z and went on by itself.
 - **11:06Z to 11:08Z, a loop.** Hobbs opened the same break, already caught by a new test, 19 times. We stopped it, had Tirion fix the code (commit `9191546`) and started it again at 11:23Z with a new end time.

@@ -27,6 +27,10 @@ One pin is one break. Short: the tests noticed it from the start. Brass: they no
 missed. The bar below is the night: brass is work, grey is waiting for the model's usage limit, a gap is where the
 process was dead.
 
+**The second night** went on where the first had stopped: 27 more pull requests, and the tests now notice 434 of the 441
+breaks. The Writer cost $0.77. Of the seven left, four were judged harmless and three wait for a person.
+[Its report](https://blamy11-z.github.io/hobbs/runs/2026-12-22T20-54-54-805Z/report.html) names them.
+
 **[Open the morning report](https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html)** ·
 [the log](runs/2026-12-22T07-10-11-319Z/night-shift.log) · [check it in five minutes](JUDGES.md) ·
 [SonarQube project](https://sonarcloud.io/summary/overall?id=blamy11-z_hobbs)
