@@ -48,4 +48,13 @@ describe("Hookable.callHookWith", () => {
     await hooks.callHookWith(asyncCaller, "test", []);
     expect(after).toHaveBeenCalledTimes(1);
   });
+
+  it("resolves an async call with its own result when only a before-hook is registered, so a before-only logger cannot turn a successful request into a rejection", async () => {
+    const hooks = new Hookable();
+    const before = vi.fn();
+    hooks.beforeEach(before);
+    const asyncCaller = async () => "done";
+    await expect(hooks.callHookWith(asyncCaller, "test", [])).resolves.toBe("done");
+    expect(before).toHaveBeenCalledTimes(1);
+  });
 });
