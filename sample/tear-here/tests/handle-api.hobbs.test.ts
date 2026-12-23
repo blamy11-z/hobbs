@@ -51,3 +51,18 @@ describe('layer routes', () => {
     expect(view.data.layers.map((l: any) => l.by)).toEqual(['Anna', 'Leo']);
   });
 });
+
+describe('sending routes', () => {
+  it('a POST to the gift address or any other unknown address of a parcel does not seal it, so the parcel is still sent only by its owner', async () => {
+    const { hub, id, ownerKey } = await parcelWithLayers();
+    const g = await call(hub, 'POST', `/api/parcels/${id}/gift`, { ownerKey, gift: 'Tickets to Chicago' });
+    expect(g.status).toBe(404);
+    expect(g.data.error).toBe('Not found.');
+    const x = await call(hub, 'POST', `/api/parcels/${id}/anything`, { ownerKey });
+    expect(x.status).toBe(404);
+    expect(x.data.error).toBe('Not found.');
+    const sent = await call(hub, 'POST', `/api/parcels/${id}/send`, { ownerKey });
+    expect(sent.status).toBe(200);
+    expect(typeof sent.data.openKey).toBe('string');
+  });
+});
