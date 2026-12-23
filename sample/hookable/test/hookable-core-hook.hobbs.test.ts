@@ -79,3 +79,70 @@ describe("core hookable hook registration", () => {
     expect(() => unsubscribe()).not.toThrow();
   });
 });
+
+describe("hookable unsubscribe", () => {
+  let hooks: Hookable;
+
+  beforeEach(() => {
+    hooks = new Hookable();
+  });
+
+  it("keeps the other listeners on a hook running when one of them unsubscribes, so closing one listener does not silence the rest", async () => {
+    const closed = vi.fn();
+    const kept = vi.fn();
+    const unsubscribe = hooks.hook("hook", closed);
+    hooks.hook("hook", kept);
+
+    unsubscribe();
+    await hooks.callHook("hook");
+
+    expect(closed).not.toBeCalled();
+    expect(kept).toBeCalledTimes(1);
+  });
+});
+
+describe("core hookable unsubscribe", () => {
+  let hooks: HookableCore;
+
+  beforeEach(() => {
+    hooks = new HookableCore();
+  });
+
+  it("stops a callback from running after its unsubscribe is called, so a closed listener cannot fire again", async () => {
+    const fn = vi.fn();
+    const unsubscribe = hooks.hook("hook", fn);
+
+    await hooks.callHook("hook");
+    unsubscribe();
+    await hooks.callHook("hook");
+
+    expect(fn).toBeCalledTimes(1);
+  });
+
+  it("keeps the other listeners on a hook running when one of them unsubscribes, so closing one listener does not silence the rest", async () => {
+    const closed = vi.fn();
+    const kept = vi.fn();
+    const unsubscribe = hooks.hook("hook", closed);
+    hooks.hook("hook", kept);
+
+    unsubscribe();
+    await hooks.callHook("hook");
+
+    expect(closed).not.toBeCalled();
+    expect(kept).toBeCalledTimes(1);
+  });
+
+  it("ignores a second unsubscribe call, so duplicate cleanup in teardown code cannot crash or remove other listeners", async () => {
+    const closed = vi.fn();
+    const kept = vi.fn();
+    const unsubscribe = hooks.hook("hook", closed);
+    hooks.hook("hook", kept);
+
+    unsubscribe();
+    expect(() => unsubscribe()).not.toThrow();
+    await hooks.callHook("hook");
+
+    expect(closed).not.toBeCalled();
+    expect(kept).toBeCalledTimes(1);
+  });
+});
