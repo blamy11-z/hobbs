@@ -9,11 +9,12 @@ are what waited in the morning.
 | Morning report | [page](https://blamy11-z.github.io/hobbs/runs/2026-12-22T07-10-11-319Z/report.html) | [page](https://blamy11-z.github.io/hobbs/runs/2026-12-22T20-54-54-805Z/report.html) | [page](https://blamy11-z.github.io/hobbs/runs/2026-12-23T02-29-32-337Z/report.html) |
 | From, to | Dec 22, 07:10 to 19:56 | Dec 22, 20:54 to Dec 23, 06:41 | Dec 23, 02:29 to 12:34 |
 | **Without a hand on it** | **11:24 to 19:56, 8 h 31 min** | 20:54 to 03:17, 6 h 22 min | **04:04 to 12:34, 8 h 30 min** |
+| Done, then only watching for commits | | 02:38 | 10:18 |
 | Code | the server of a small game, 1 file | the same file | 18 files of seven open-source libraries |
 | Breaks noticed | 263, then 368 of 441 | then 434 of 441 | 1045, then 1206 of 1249 |
 | Pull requests merged | 36 | 27 | 73 |
 | Asleep at a usage limit | 9 h 21 min | 3 h 2 min | 0 |
-| The Writer cost | $1.80 | $0.77 | $2.79 |
+| The Writer cost | $1.80 | $0.77 | $2.79, and $0.23 for the spare model |
 
 **What "without a hand on it" means in the third night.** The laptop ran out of memory at 07:08 and at 08:40. A small
 script, [keep-running.ps1](../scripts/keep-running.ps1), stopped the shift and started the same command again, 1 and 23

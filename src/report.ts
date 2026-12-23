@@ -15,6 +15,8 @@ export interface Report {
   ended: boolean;
   from?: string;
   to?: string;
+  // When it had nothing left to do and only watched for new commits.
+  doneAt?: string;
   // Undefined when cases were written but none of them logged a price.
   cost?: number;
   unpriced: number;
@@ -289,6 +291,12 @@ function sparesUsed(changes: Fields[], cases: CaseState[]): Report['spares'] {
   return [...names].map((model) => ({ model, tests: wrote.filter((name) => name === model).length }));
 }
 
+function doneAt(events: Event[], ended: boolean): string | undefined {
+  if (!ended || !events.some((event) => event.kind === 'break.tested' && event.sweep === 'after')) return undefined;
+  const last = events.filter((event) => !event.kind.startsWith('shift.')).at(-1);
+  return last?.kind === 'wait' ? undefined : last?.t;
+}
+
 export function buildReport(events: Event[]): Report {
   const state: State = {
     before: new Map(), after: new Map(), newest: new Map(), openings: new Map(), breaks: new Map(), cases: new Map(),
@@ -314,6 +322,7 @@ export function buildReport(events: Event[]): Report {
     ended: state.ended,
     from,
     to,
+    doneAt: doneAt(events, state.ended),
     longestStretch: longestStretch(from, to, state.crashes),
     caughtOnTheSide: ids.filter((id) => state.before.get(id) === 'missed' && state.newest.get(id) === 'caught' && !fixed.has(id)).length,
     reopened: reopened(state),
@@ -564,7 +573,12 @@ function noticedSection(data: Report): Section {
 
 type Interval = [start: number, end: number];
 // Times are milliseconds since the start of the shift.
-interface Night { total: number; worked: number; slept: number; down: number; sleeps: Interval[]; downs: Interval[] }
+interface Night {
+  total: number; worked: number; slept: number; watched: number; down: number;
+  sleeps: Interval[]; watches: Interval[]; downs: Interval[];
+}
+// A shift always ends a moment after its last step. Only a longer wait for commits is worth telling.
+const WATCH_WORTH_TELLING = 600_000;
 
 // Overlapping stretches count once.
 function covered(intervals: Interval[]): number {
@@ -591,7 +605,10 @@ function night(data: Report): Night | undefined {
   const downs = data.crashes.map((value) => clipped(Date.parse(value.at) - value.ms, Date.parse(value.at)));
   const down = covered(downs);
   const idle = covered([...sleeps, ...downs]);
-  return { total, worked: total - idle, slept: idle - down, down, sleeps, downs };
+  const done = Date.parse(data.doneAt ?? '');
+  const watches = start + total - done >= WATCH_WORTH_TELLING ? [clipped(done, start + total)] : [];
+  const worked = total - covered([...sleeps, ...downs, ...watches]);
+  return { total, worked, slept: idle - down, watched: total - idle - worked, down, sleeps, watches, downs };
 }
 
 const happened = (ms: number) => Math.round(ms / 1000) > 0;
@@ -605,10 +622,11 @@ function waitingFor(data: Report): string {
 function nightSentence(data: Report): string {
   const time = night(data);
   // A night with spare models may have no sleep to tell of.
-  if (!time || !happened(time.slept)) return '';
+  if (!time || !(happened(time.slept) || happened(time.watched))) return '';
   const parts: string[] = [];
   if (happened(time.worked)) parts.push(`worked ${duration(time.worked)}`);
-  parts.push(`slept ${duration(time.slept)} ${waitingFor(data)}`);
+  if (happened(time.slept)) parts.push(`slept ${duration(time.slept)} ${waitingFor(data)}`);
+  if (happened(time.watched)) parts.push(`watched for new commits ${duration(time.watched)} with nothing left to do`);
   if (happened(time.down)) parts.push(`was down ${duration(time.down)}`);
   const sentence = parts.join(', ');
   return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
@@ -886,6 +904,7 @@ function barCaption(data: Report, time: Night): string {
   const parts: string[] = [];
   if (happened(time.worked)) parts.push(`Brass: working (${duration(time.worked)}).`);
   if (happened(time.slept)) parts.push(`Grey: asleep, ${waitingFor(data)} (${duration(time.slept)}).`);
+  if (happened(time.watched)) parts.push(`Faint: done, watching for new commits (${duration(time.watched)}).`);
   if (happened(time.down)) parts.push(`Gap: the process was down (${duration(time.down)}).`);
   return parts.join(' ');
 }
@@ -898,6 +917,7 @@ function nightBar(data: Report): string {
   const shapes = [
     barPart('work', [0, time.total], time.total, 0),
     ...time.sleeps.map((value) => barPart('sleep', value, time.total, 0)),
+    ...time.watches.map((value) => barPart('watch', value, time.total, 0)),
     ...time.downs.map((value) => barPart('down', value, time.total, MIN_GAP)),
   ];
   return `<figure class="night">
@@ -944,6 +964,7 @@ figcaption { color: var(--quiet); font-size: .85rem; margin-top: .75rem; }
 .night { margin-top: 1.25rem; }
 .work { fill: var(--brass); }
 .sleep { fill: var(--quiet); }
+.watch { fill: var(--rule); }
 .down { fill: var(--paper); }
 .hello, footer { color: var(--quiet); font-size: .85rem; }
 footer { margin-top: 2.5rem; }

@@ -16,7 +16,7 @@ Hobbs never edits your production code. It can only add tests.
 | **Found** | 178 of 441 small breaks in the server of a game that its tests did not notice. And 204 of 1,249 in seven open-source libraries that are installed 559 million times a week, although [their tests are good](sample/README.md) |
 | **Added** | [136 pull requests](https://github.com/blamy11-z/hobbs/pulls?q=is%3Apr+is%3Amerged) with nothing but tests, each merged after a green SonarQube gate. Of the 178, 7 are left. Of the 204, 43 are left. Now a test fails when [a 13th layer is accepted](https://github.com/blamy11-z/hobbs/pull/1), [strangers see the gift](https://github.com/blamy11-z/hobbs/pull/15) or [a `__proto__` key gets through](https://github.com/blamy11-z/hobbs/pull/96) |
 | **Killed, then carried on** | On the first night the process was killed at 11:24:18, while Tirion was writing a test, and started again 14 seconds later. It repeated that one step and nothing before it. The test was merged at 11:26:38 as [pull request 9](https://github.com/blamy11-z/hobbs/pull/9) |
-| **Alone** | 8 hours and 31 minutes on the first night, 8 hours and 30 minutes on the third. On the first it slept most of that time, because the model's usage limit ran out. On the third a spare model took over, and it slept 5 minutes |
+| **Alone** | 8 hours and 31 minutes on the first night, 8 hours and 30 minutes on the third. On the first it slept most of that time, because the model's usage limit ran out. On the third a spare model took over and it slept 5 minutes, a script started it again twice when the laptop ran out of memory, and from 10:18 on it was done and only watched for new commits |
 
 <a href="https://blamy11-z.github.io/hobbs/runs/2026-12-23T02-29-32-337Z/report.html"><picture>
 <source media="(prefers-color-scheme: dark)" srcset="docs/nights-dark.svg">
@@ -24,7 +24,8 @@ Hobbs never edits your production code. It can only add tests.
 </picture></a>
 
 One pin is one break in the game's code. Short: its tests noticed it from the start. Brass: they notice it since Hobbs was
-there. Dot: still missed. The bars are the nights: brass is work, grey is sleep, a gap is where the process was dead. The
+there. Dot: still missed. The bars are the nights: brass is work, grey is sleep, faint is
+watching for new commits with nothing left to do, a gap is where the process was dead. The
 gaps of the third night are a story of their own: [one break ate all the memory](runs/README.md), 20 times in a row.
 
 **Morning reports: [third night](https://blamy11-z.github.io/hobbs/runs/2026-12-23T02-29-32-337Z/report.html)** ·
@@ -155,6 +156,9 @@ The three nights are in [`runs/`](runs/README.md), with everything that went wro
 - **Tirion** wrote the code in `src/` and `tests/`, session by session, from written tasks. It also fixed all eleven issues
   SonarQube found in that code. [Every task, session and commit](docs/tirion/README.md) is in the repository. It is also
   the crew's Writer and the model behind the Inspector.
+- **Claude Sonnet 5.6 and Haiku 5.5** are the models Tirion ran on, for building Hobbs and for the crew.
+- **Google Gemini**: `gemini-3.5-flash-lite` was the crew's spare model on the third night. It wrote 11 tests, and none of them
+  passed the proof. The voice in the demo video is Gemini too.
 - **Claude Code** was used for planning, reviewing Tirion's work, a few small edits, this README and the demo video.
 
 ## License

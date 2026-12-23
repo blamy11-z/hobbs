@@ -257,6 +257,27 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown(data)).toContain('Worked 3 h 0 min, slept 50 min 0 s waiting for the model limit, was down 10 min 0 s.');
     expect(renderHtml(data)).toContain('<figcaption>Brass: working (3 h 0 min). Grey: asleep, waiting for the model limit (50 min 0 s). Gap: the process was down (10 min 0 s).</figcaption>');
   });
+
+  it('does not call it work when it only watched for new commits', () => {
+    const log = [
+      at('00:00:00', 'shift.started'),
+      at('02:00:00', 'break.tested', { sweep: 'after', ...change('1'), verdict: 'caught' }),
+      at('03:00:00', 'shift.resumed', { downMs: 600_000 }),
+      at('04:00:00', 'shift.ended'),
+    ];
+    const data = buildReport(log);
+    expect(renderMarkdown(data)).toContain('Worked 2 h 0 min, watched for new commits 1 h 50 min with nothing left to do, was down 10 min 0 s.');
+    expect(renderHtml(data)).toContain('<figcaption>Brass: working (2 h 0 min). Faint: done, watching for new commits (1 h 50 min). Gap: the process was down (10 min 0 s).</figcaption>');
+  });
+
+  it('does not tell of a watch that lasted a moment', () => {
+    const log = [
+      at('00:00:00', 'shift.started'),
+      at('02:00:00', 'break.tested', { sweep: 'after', ...change('1'), verdict: 'caught' }),
+      at('02:00:13', 'shift.ended'),
+    ];
+    expect(renderMarkdown(buildReport(log))).not.toContain('watched');
+  });
 });
 
 describe('more than one file', () => {
