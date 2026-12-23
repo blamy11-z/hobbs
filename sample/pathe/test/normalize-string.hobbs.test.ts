@@ -23,3 +23,29 @@ describe("normalizeString dotted segments before '..'", () => {
     expect(normalizeString("x../../y", false)).toBe("y");
   });
 });
+
+describe("normalizeString dot-prefixed segments before '..'", () => {
+  it("drops a dot-prefixed folder '.a' when '..' follows it, so 'x/.a/..' resolves to 'x' and a hidden folder is not left behind", () => {
+    expect(normalizeString("x/.a/..", false)).toBe("x");
+  });
+
+  it("drops a dot-prefixed folder '.a' when '..' follows it with allowAboveRoot on, so 'x/.a/..' does not keep a stray '/..' segment", () => {
+    expect(normalizeString("x/.a/..", true)).toBe("x");
+  });
+
+  it("removes a lone dot-prefixed folder '.a' followed by '..', so '.a/..' yields an empty path instead of the folder name", () => {
+    expect(normalizeString(".a/..", false)).toBe("");
+  });
+
+  it("drops '.a' in the middle of a path, so 'x/.a/../y' resolves to 'x/y' and the hidden folder does not appear in the result", () => {
+    expect(normalizeString("x/.a/../y", false)).toBe("x/y");
+  });
+
+  it("drops a dot-prefixed folder '.b' after a parent, so 'a/.b/../c' resolves to 'a/c' and the climbed-out folder is not kept", () => {
+    expect(normalizeString("a/.b/../c", false)).toBe("a/c");
+  });
+
+  it("drops only the last of two dot-prefixed folders, so '.a/.b/..' keeps '.a' and does not lose the parent folder", () => {
+    expect(normalizeString(".a/.b/..", false)).toBe(".a");
+  });
+});
