@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { git, type TestRun } from '../src/bench.ts';
 import { listBreaks } from '../src/breaks.ts';
 import { functionSource, pullRequestTitle, runCase, testFileFor, tryBreak, type Crew } from '../src/crew.ts';
-import { openLog } from '../src/log.ts';
+import { hideKeys, openLog } from '../src/log.ts';
+import type { TirionOptions, TirionResult } from '../src/tirion.ts';
 import type { Case } from '../src/types.ts';
 import { CONFIG, FILE, SOURCE, WRITTEN, failed, makeWorld, type World } from './world.ts';
 
@@ -310,6 +311,162 @@ describe('a timeout in the proof', () => {
 
     expect(proofRuns.length).toBeGreaterThan(0);
     expect(proofRuns.length % 2).toBe(0);
+  }, 60_000);
+});
+
+describe('spare models', () => {
+  // The first spare shares the main model's provider, so the main model's limit rules it out as well.
+  const relief = [
+    { provider: 'claude_code', model: 'same-provider' },
+    { provider: 'google', model: 'spare-a', keyVariable: 'HOBBS_TEST_KEY' },
+    { provider: 'openrouter', model: 'spare-b' },
+  ];
+  type Scripted = (options: TirionOptions) => Promise<TirionResult> | TirionResult;
+  let script: Record<string, Scripted[]>;
+  let asked: TirionOptions[];
+  let printed: string[];
+
+  beforeEach(() => {
+    script = {};
+    asked = [];
+    printed = [];
+    crew.config = { ...CONFIG, relief };
+    crew.print = (line) => printed.push(line);
+    const { runTirion } = world.outside;
+    world.outside.runTirion = async (options) => {
+      asked.push(options);
+      const next = script[options.model]?.shift();
+      // Only a Writer is given access, whichever model does the job.
+      return next ? next(options) : runTirion({ ...options, model: options.access ? 'writer' : 'inspector' });
+    };
+  });
+
+  const at = (time: string) => `2030-01-01T${time}:00.000Z`;
+  const limited = (time: string) => () => ({ ...failed('quota'), limit: { resetsAt: at(time) } });
+  const broken = () => failed('boom');
+  const models = () => asked.map((options) => options.model);
+  const changes = () => crew.log.events.filter((event) => event.kind === 'model.changed')
+    .map(({ from, to, reason, until }) => ({ from, to, reason, until }));
+  const written = () => crew.log.events.find((event) => event.kind === 'case.written');
+
+  it('hands the same request to a spare at once when the main model is at its limit', async () => {
+    script.inspector = [limited('02:40')];
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(models()).toEqual(['inspector', 'spare-a', 'spare-a']);
+    expect(asked[1]).toMatchObject({ prompt: asked[0]!.prompt, provider: 'google', keyVariable: 'HOBBS_TEST_KEY' });
+    expect(asked[0]).not.toHaveProperty('provider');
+    expect(asked[0]).not.toHaveProperty('keyVariable');
+    expect(changes()).toEqual([{ from: 'inspector', to: 'spare-a', reason: 'limit', until: at('02:40') }]);
+    expect(printed).toContain('inspector is at its limit until 02:40 UTC, spare-a takes over');
+    expect(written()).toMatchObject({ model: 'spare-a', provider: 'google' });
+    expect(world.sleeps).toEqual([]);
+  }, 60_000);
+
+  it('goes on to the next spare when a spare is at its limit', async () => {
+    script.inspector = [limited('02:00')];
+    script['spare-a'] = [limited('03:00')];
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(models()).toEqual(['inspector', 'spare-a', 'spare-b', 'spare-b']);
+    expect(written()).toMatchObject({ model: 'spare-b', provider: 'openrouter' });
+  }, 60_000);
+
+  it('sleeps only when all are at their limit, until the first is back', async () => {
+    script.inspector = [limited('02:00')];
+    script['spare-a'] = [limited('00:40')];
+    script['spare-b'] = [limited('01:00')];
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(world.sleeps).toEqual([40 * 60_000]);
+    expect(models()).toEqual(['inspector', 'spare-a', 'spare-b', 'spare-a', 'spare-a']);
+    expect(changes().at(-1)).toEqual({ from: 'spare-b', to: 'spare-a', reason: 'limit', until: at('01:00') });
+  }, 60_000);
+
+  it('leaves a model of unknown reset time alone for 60 minutes', async () => {
+    script.inspector = [() => ({ ...failed('quota'), limit: {} })];
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(changes()[0]).toMatchObject({ until: at('01:00') });
+  }, 60_000);
+
+  it('gives the job back to the main model as soon as its time is over', async () => {
+    script.inspector = [limited('00:30')];
+    script['spare-a'] = [async () => {
+      await world.outside.sleep(40 * 60_000);
+      return { ...failed(world.inspection), ok: true };
+    }];
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(models()).toEqual(['inspector', 'spare-a', 'writer']);
+    expect(changes().at(-1)).toMatchObject({ from: 'spare-a', to: 'writer', reason: 'back' });
+    expect(printed).toContain('writer is back and takes over from spare-a');
+    expect(written()).toMatchObject({ model: 'writer' });
+    expect(written()).not.toHaveProperty('provider');
+  }, 60_000);
+
+  it('puts a failing spare aside for 30 minutes and takes the next', async () => {
+    script.inspector = [limited('02:00')];
+    script['spare-a'] = [broken];
+
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(models()).toEqual(['inspector', 'spare-a', 'spare-b', 'spare-b']);
+    expect(changes()[1]).toEqual({ from: 'spare-a', to: 'spare-b', reason: 'failed', until: at('00:30') });
+    expect(world.sleeps).toEqual([]);
+  }, 60_000);
+
+  it('removes what a limited Writer left, so that the test is the work of the model named', async () => {
+    crew.config = { ...crew.config, maxAttempts: 1 };
+    script.writer = [(options) => {
+      writeFileSync(join(options.cwd, 'tests/can-vote.hobbs.test.ts'), WRITTEN);
+      return limited('02:00')();
+    }];
+    script['spare-a'] = [() => ({ ...failed('wrote nothing'), ok: true })];
+
+    expect(await runCase(crew, c)).toBe('dropped');
+
+    expect(written()).toMatchObject({ model: 'spare-a' });
+    expect(crew.log.events.at(-1)).toMatchObject({ reason: 'no test was added' });
+  }, 60_000);
+
+  it('remembers after a restart which models are still off', async () => {
+    script.inspector = [limited('02:00')];
+    script['spare-a'] = [limited('00:40')];
+    script['spare-b'] = [limited('01:00')];
+    const { deadline } = crew;
+    crew.deadline = () => world.outside.clock();
+    expect(await runCase(crew, c)).toBe('open');
+    asked = [];
+
+    crew.log = openLog(crew.runDir, () => new Date(world.outside.clock()));
+    crew.deadline = deadline;
+    expect(await runCase(crew, c)).toBe('merged');
+
+    expect(world.sleeps).toEqual([40 * 60_000]);
+    expect(models()).toEqual(['spare-a', 'spare-a']);
+  }, 60_000);
+
+  it('refuses to commit a file that holds an API key', async () => {
+    hideKeys(['HOBBS_TEST_KEY'], { HOBBS_TEST_KEY: 'spare-key-123456' });
+    script.writer = [(options) => {
+      writeFileSync(join(options.cwd, 'tests/can-vote.hobbs.test.ts'), `${WRITTEN}// spare-key-123456\n`);
+      return { ...failed('done'), ok: true };
+    }];
+
+    try {
+      expect(await runCase(crew, c)).toBe('dropped');
+    } finally {
+      hideKeys([]);
+    }
+
+    expect(crew.log.events.at(-1)).toMatchObject({ reason: 'the Writer put an API key into its files' });
+    expect(git(world.root, 'for-each-ref', 'refs/heads/hobbs')).toBe('');
   }, 60_000);
 });
 

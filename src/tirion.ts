@@ -3,12 +3,16 @@ import { dirname, extname, join } from 'node:path';
 import { FileSubagentSessionStore, LocalSandbox, SubagentSupervisor, createShellSubagentProfile } from '@future-agi/omega-core';
 import type { ModelProvider, ModelRequest, SubagentRunResult } from '@future-agi/omega-core';
 import { killTree } from './bench.ts';
+import { redactKeys } from './log.ts';
 import { pickEnv, SYSTEM_VARIABLES } from './programs.ts';
 
 export interface TirionOptions {
   cwd: string;
   prompt: string;
   model: string;
+  // Set for a spare model only: its Tirion provider profile, and the name of the variable that holds its API key.
+  provider?: string;
+  keyVariable?: string;
   timeoutMs: number;
   schema?: object;
   access?: 'manual' | 'workspace' | 'auto' | 'full';
@@ -39,7 +43,7 @@ export class TirionLimitError extends Error {
   }
 }
 
-// No API keys: Tirion signs in from its own stores, which these variables locate.
+// No API keys, except the one a spare's run names: Tirion signs in from its own stores, which these variables locate.
 const PASSED = [
   ...SYSTEM_VARIABLES,
   'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'TIRION_HOME',
@@ -49,15 +53,17 @@ const PASSED = [
 
 const SPAWN_OBSERVER = Symbol.for('omega.sandbox.spawn-observer');
 
-function childEnv(): Record<string, string> {
-  const profile = process.env.TIRION_BUILD_PROVIDER_PROFILE ?? 'claude_code';
-  return { TIRION_BUILD_PROVIDER_PROFILE: profile, ...pickEnv(PASSED) };
+export const mainProvider = () => process.env.TIRION_BUILD_PROVIDER_PROFILE ?? 'claude_code';
+
+function childEnv({ provider, keyVariable }: TirionOptions): Record<string, string> {
+  const key = keyVariable ? pickEnv([keyVariable]) : {};
+  return { TIRION_BUILD_PROVIDER_PROFILE: provider ?? mainProvider(), ...pickEnv(PASSED), ...key };
 }
 
 // Omega's sandbox signals only the direct child on Windows, which would leave Tirion's own children running.
-function sandboxFor(cwd: string, timeoutMs: number): LocalSandbox {
+function sandboxFor(options: TirionOptions, timeoutMs: number): LocalSandbox {
   const sandbox = new LocalSandbox({
-    mode: 'local', root: cwd, env: childEnv(), tempDirectory: 'shared', maxOutputBytes: 16 * 1024 * 1024,
+    mode: 'local', root: options.cwd, env: childEnv(options), tempDirectory: 'shared', maxOutputBytes: 16 * 1024 * 1024,
   });
   const run = sandbox.run.bind(sandbox);
   sandbox.run = async (command) => {
@@ -69,7 +75,9 @@ function sandboxFor(cwd: string, timeoutMs: number): LocalSandbox {
     }, timeoutMs);
     const observed = { ...command, [SPAWN_OBSERVER]: (spawned: { pid: number }) => { pid = spawned.pid; } };
     try {
-      const result = await run(observed);
+      const raw = await run(observed);
+      // A child may print its key, and Omega saves what it prints in the session file.
+      const result = { ...raw, stdout: redactKeys(raw.stdout), stderr: redactKeys(raw.stderr) };
       return timedOut ? { ...result, timedOut: true } : result;
     } finally {
       clearTimeout(timer);
@@ -146,7 +154,9 @@ function resetTime(text: string, now: number): string | undefined {
 }
 
 function limitIn(text: string, now: number): { resetsAt?: string } | undefined {
-  if (!/quota exhausted|usage limit|limit is reached|limit reached\|/i.test(text)) return undefined;
+  // Each provider says it in its own words.
+  const limited = /quota exhausted|exceeded your current quota|usage limit|limit is reached|limit reached\||rate limited|RESOURCE_EXHAUSTED|Too Many Requests/i;
+  if (!limited.test(text)) return undefined;
   const resetsAt = resetTime(text, now);
   return resetsAt ? { resetsAt } : {};
 }
@@ -169,7 +179,8 @@ function interpret(options: TirionOptions, run: SubagentRunResult, sessionId: st
   const json = options.schema ? report?.structured_output ?? parseJson(answer) : undefined;
   const ok = report !== undefined && succeeded(report, run) && (!options.schema || json !== undefined);
   const failure = ok ? '' : failureText(report, run);
-  const limit = ok ? undefined : limitIn(failure, (options.now ?? Date.now)());
+  // A run that retried until it was cancelled may say why only in its outcome.
+  const limit = ok ? undefined : limitIn(`${failure}\n${JSON.stringify(report?.outcome ?? '')}`, (options.now ?? Date.now)());
   return {
     ok,
     text: answer || failure,
@@ -187,7 +198,7 @@ export async function runTirion(options: TirionOptions): Promise<TirionResult> {
   const supervisor = new SubagentSupervisor({ store: new FileSubagentSessionStore(file) });
   const [command = 'tirion', ...args] = commandLine(options);
   const limitMs = options.timeoutMs + (options.graceMs ?? 30_000);
-  const sandbox = sandboxFor(options.cwd, limitMs);
+  const sandbox = sandboxFor(options, limitMs);
   try {
     const session = await supervisor.start({
       task: options.prompt,

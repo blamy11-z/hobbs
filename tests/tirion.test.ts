@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileSubagentSessionStore } from '@future-agi/omega-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { git } from '../src/bench.ts';
+import { hideKeys } from '../src/log.ts';
 import { TirionLimitError, runTirion, tirionModel, type TirionOptions } from '../src/tirion.ts';
 
 let dir = '';
@@ -15,7 +17,11 @@ let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
 const print = (report) => console.log(JSON.stringify(report));
 const done = { session_id: 's-1', outcome: { status: 'completed' }, exit_classification: 'success' };
-if (prompt.includes('LIMIT')) {
+if (prompt.startsWith('SAYS ')) {
+  print({ session_id: 's-1', outcome: { status: 'cancelled' }, exit_classification: 'cancelled' });
+  process.stderr.write(prompt.slice(5));
+  process.exitCode = 1;
+} else if (prompt.includes('LIMIT')) {
   process.stderr.write('error: quota exhausted; resets in 2h 48m (2026-12-22 04:00)\\n');
   process.exitCode = 4;
 } else if (prompt.includes('HANG')) {
@@ -67,6 +73,48 @@ describe('runTirion', () => {
     // 2h 48m from now, plus a minute of slack.
     expect(result).toMatchObject({ ok: false, limit: { resetsAt: '2030-01-01T02:49:00.000Z' } });
   }, 30_000);
+
+  it.each([
+    'You exceeded your current quota, please check your plan',
+    'the model is rate limited, retrying',
+    '{"status":"RESOURCE_EXHAUSTED"}',
+    '429 Too Many Requests',
+  ])('takes a cancelled run that says "%s" for a limit', async (words) => {
+    expect(await runTirion(options(`SAYS ${words}`))).toMatchObject({ ok: false, limit: {} });
+  }, 30_000);
+
+  it('does not take any other cancelled run for a limit', async () => {
+    expect((await runTirion(options('SAYS the network is down'))).limit).toBeUndefined();
+  }, 30_000);
+
+  // Runs once with its own session file and returns what the stand-in printed about itself.
+  const seenBy = async (name: string, extra: Partial<TirionOptions>) => {
+    const sessionsFile = join(dir, `${name}.json`);
+    await runTirion({ ...options('env'), sessionsFile, ...extra });
+    return JSON.stringify(await new FileSubagentSessionStore(sessionsFile).list());
+  };
+
+  it('gives the key and the provider to the run of a spare only', async () => {
+    process.env.HOBBS_TEST_KEY = 'spare-key-123456';
+    try {
+      const spare = await seenBy('spare', { provider: 'google', keyVariable: 'HOBBS_TEST_KEY' });
+      expect(spare).toContain('spare-key-123456');
+      expect(spare).toContain('TIRION_BUILD_PROVIDER_PROFILE\\":\\"google');
+      expect(await seenBy('main', {})).not.toContain('spare-key-123456');
+      // git and the test runs get the system variables only.
+      git(dir, 'init', '-q');
+      expect(git(dir, '-c', 'alias.variables=!env', 'variables')).not.toContain('spare-key-123456');
+
+      // Once the key is known, not even the session file keeps what the child printed of it.
+      hideKeys(['HOBBS_TEST_KEY']);
+      const hidden = await seenBy('hidden', { provider: 'google', keyVariable: 'HOBBS_TEST_KEY' });
+      expect(hidden).toContain('[key]');
+      expect(hidden).not.toContain('spare-key-123456');
+    } finally {
+      delete process.env.HOBBS_TEST_KEY;
+      hideKeys([]);
+    }
+  }, 60_000);
 
   it('takes the cost of the turn when there is no session cost', async () => {
     const script = join(dir, 'turn-only.mjs');

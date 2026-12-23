@@ -2,7 +2,7 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openLog, readEvents, redact } from '../src/log.ts';
+import { hideKeys, openLog, readEvents, redact } from '../src/log.ts';
 
 const clock = () => new Date('2026-01-02T03:04:05.000Z');
 let dir: string;
@@ -58,6 +58,26 @@ describe('openLog', () => {
 
   it('reads no events from a missing run', () => {
     expect(readEvents(join(dir, 'none'))).toEqual([]);
+  });
+});
+
+describe('API keys', () => {
+  const env = { SPARE_KEY: 'sk-spare-0123456789', SHORT_KEY: 'short' };
+
+  beforeEach(() => hideKeys(['SPARE_KEY', 'SHORT_KEY', 'UNSET_KEY'], env));
+  afterEach(() => hideKeys([]));
+
+  it('never writes a key with an event, also not from a nested value or a name', () => {
+    openLog(dir, clock).append('case.dropped', { reason: env.SPARE_KEY, deep: [{ [env.SPARE_KEY]: `key=${env.SPARE_KEY}` }] });
+    for (const file of ['events.jsonl', 'night-shift.log']) {
+      const text = readFileSync(join(dir, file), 'utf8');
+      expect(text).toContain('key=[key]');
+      expect(text).not.toContain(env.SPARE_KEY);
+    }
+  });
+
+  it('replaces a key in printed text and leaves short values alone', () => {
+    expect(redact(`${env.SPARE_KEY} and ${env.SPARE_KEY}, a short one`)).toBe('[key] and [key], a short one');
   });
 });
 

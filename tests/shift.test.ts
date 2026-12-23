@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { main } from '../src/cli.ts';
-import { parseConfig } from '../src/config.ts';
+import { loadConfig, parseConfig } from '../src/config.ts';
+import { hideKeys, redact } from '../src/log.ts';
 import { nextCase, startShift, sweepCost, sweepOnce } from '../src/shift.ts';
 import type { Event, EventKind } from '../src/types.ts';
 import { CONFIG, FILE, SOURCE, makeWorld, type World } from './world.ts';
@@ -200,5 +201,30 @@ describe('parseConfig', () => {
     }
     expect(() => parseConfig({ ...CONFIG, hours: 0, targets: [{ file: '../x.ts', testDir: 'tests' }] }))
       .toThrow(/hours.*targets/);
+  });
+
+  const spare = { provider: 'google', model: 'gemini-3.5-flash', keyVariable: 'HOBBS_TEST_KEY' };
+
+  it('takes spare models and refuses ones it cannot use, without repeating what was written', () => {
+    const relief = [spare, { provider: 'openrouter', model: 'm' }];
+    expect(parseConfig({ ...CONFIG, relief }).relief).toEqual(relief);
+    const wrong = [
+      'google', [null], [{ model: 'm' }], [{ provider: 'google', model: '' }], [{ ...spare, provider: 1 }],
+      [{ ...spare, keyVariable: 'sk-pasted-the-key' }], [{ ...spare, keyVariable: '' }],
+    ];
+    for (const bad of wrong) expect(() => parseConfig({ ...CONFIG, relief: bad })).toThrow('relief must list');
+    expect(() => parseConfig({ ...CONFIG, relief: [{ ...spare, keyVariable: 'sk-pasted-the-key' }] })).not.toThrow('pasted');
+  });
+
+  it('tells redact() the keys as soon as the config is loaded', () => {
+    world.put('hobbs.config.json', JSON.stringify({ ...CONFIG, relief: [spare] }));
+    process.env.HOBBS_TEST_KEY = 'spare-key-123456';
+    try {
+      loadConfig(world.root);
+      expect(redact('it is spare-key-123456')).toBe('it is [key]');
+    } finally {
+      delete process.env.HOBBS_TEST_KEY;
+      hideKeys([]);
+    }
   });
 });

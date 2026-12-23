@@ -48,8 +48,23 @@ function redactHome(text: string, home: string): string {
   return text.replace(new RegExp(pattern, flags), '~');
 }
 
+// Anything shorter is no API key, and replacing it would damage ordinary text.
+const KEY_MINIMUM = 8;
+let keys: string[] = [];
+
+// Says which environment variables hold API keys. Their values are read now and never written anywhere.
+export function hideKeys(variables: readonly string[], env: NodeJS.ProcessEnv = process.env): void {
+  const values = variables.map((name) => env[name] ?? '').filter((value) => value.length >= KEY_MINIMUM);
+  // The longest first, so that a key that contains another leaves no rest behind.
+  keys = values.sort((a, b) => b.length - a.length);
+}
+
+export function redactKeys(text: string): string {
+  return keys.reduce((kept, key) => kept.replaceAll(key, '[key]'), text);
+}
+
 export function redact(text: string, home: string = homedir()): string {
-  return ZONE_NAMES.reduce((kept, zone) => removeZone(kept, zone), redactHome(text, home));
+  return ZONE_NAMES.reduce((kept, zone) => removeZone(kept, zone), redactHome(redactKeys(text), home));
 }
 
 function redactValue(value: unknown): unknown {

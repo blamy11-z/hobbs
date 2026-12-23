@@ -12,11 +12,11 @@ import { authorEnv } from './author.ts';
 import { git, gitWith, openBench, ownsGitLink, type Bench, type RunTests } from './bench.ts';
 import { applyBreak, listBreaks } from './breaks.ts';
 import type { PullRequest } from './github.ts';
-import { redact, type Log } from './log.ts';
+import { redact, redactKeys, type Log } from './log.ts';
 import { prove, type Proof } from './proof.ts';
 import type { Gate, Issue } from './sonar.ts';
-import { TirionLimitError, tirionModel, type TirionOptions, type TirionResult } from './tirion.ts';
-import type { Break, Case, Config, EventKind, Verdict } from './types.ts';
+import { TirionLimitError, mainProvider, tirionModel, type TirionOptions, type TirionResult } from './tirion.ts';
+import type { Break, Case, Config, EventKind, Relief, Verdict } from './types.ts';
 
 export interface GitHub {
   // Returns a ref that names the newest base branch.
@@ -84,6 +84,11 @@ export class WriterFailed extends TirionFailed {}
 const MINUTE = 60_000;
 export const OUTSIDE_WAIT_MS = 5 * MINUTE;
 const UNKNOWN_RESET_MS = 15 * MINUTE;
+// With spares at hand a model of unknown reset time can be left alone for longer.
+const UNKNOWN_OFF_MS = 60 * MINUTE;
+const SET_ASIDE_MS = 30 * MINUTE;
+// Tirion keeps retrying a provider that is out of quota until its own time is up.
+const SPARE_RUN_MS = 5 * MINUTE;
 const WRITER_MS = 20 * MINUTE;
 const TIRION_TRIES = 3;
 const NETWORK = /ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|fetch failed|could not resolve|unable to access|error connecting|connection (?:refused|reset|timed out)|timed out|unreachable|network|HTTP 5\d\d|rate limit|could not read from remote/i;
@@ -338,6 +343,9 @@ function commitAll(crew: Crew, bench: Bench, title: string): string {
   stageAll(crew, bench);
   git(bench.dir, 'reset', '--soft', bench.base);
   if (git(bench.dir, 'diff', '--cached', '--name-only').trim() === '') return bench.base;
+  // A spare's run has its key in the environment, so its Writer could have copied it into a file.
+  const staged = git(bench.dir, 'diff', '--cached', '--text');
+  if (redactKeys(staged) !== staged) throw new Error('the Writer put an API key into its files');
   const date = `@${Math.floor(crew.outside.clock() / 1000)} +0000`;
   gitWith(authorEnv(date), bench.dir, '-c', 'commit.gpgsign=false', 'commit', '--no-verify', '-q', '-m', title);
   return git(bench.dir, 'rev-parse', 'HEAD').trim();
@@ -366,12 +374,123 @@ const branchOf = (state: CaseState) => `hobbs/${state.case.id}`;
 const titleOf = (state: CaseState) => pullRequestTitle(state.loses, state.case.fn);
 
 // A Tirion that cannot even be run answers like one that failed.
-async function askTirion(crew: Crew, options: TirionOptions): Promise<TirionResult> {
+async function runModel(crew: Crew, options: TirionOptions): Promise<TirionResult> {
   try {
     return await crew.outside.runTirion(options);
   } catch (error) {
     return { ok: false, text: message(error), sessionId: '', costUsd: 0, ms: 0 };
   }
+}
+
+// Who can do a job: the model that was asked for (no spare), or a spare.
+interface Hand { model: string; spare?: Relief }
+
+type Change = Record<string, unknown>;
+
+const changes = (crew: Crew): Change[] => crew.log.events.filter((event) => event.kind === 'model.changed');
+
+// Which spare an event means; none means the main model. A spare may carry a main model's name, so the
+// provider is logged beside the name.
+function spareNamed(crew: Crew, model: unknown, provider: unknown): Relief | undefined {
+  const mains = [...crew.config.writerModels, crew.config.inspectorModel];
+  return crew.config.relief?.find((spare) => spare.model === model
+    && (provider === undefined ? !mains.includes(spare.model) : spare.provider === provider));
+}
+
+// Read from the log alone, so that a restart knows exactly what the killed process knew.
+function offUntil(crew: Crew, spare: Relief | undefined, events: Change[]): number {
+  const times = events
+    .filter((event) => event.reason !== 'back' && spareNamed(crew, event.from, event.fromProvider) === spare)
+    .map((event) => Date.parse(String(event.until)));
+  return Math.max(0, ...times);
+}
+
+// The main model's limit holds for every model of its provider.
+function freeAt(crew: Crew, hand: Hand, events: Change[]): number {
+  const own = offUntil(crew, hand.spare, events);
+  return hand.spare?.provider === mainProvider() ? Math.max(own, offUntil(crew, undefined, events)) : own;
+}
+
+const freeHand = (crew: Crew, hands: Hand[], events: Change[]) => hands.find((hand) => freeAt(crew, hand, events) <= crew.outside.clock());
+
+function firstBack(crew: Crew, hands: Hand[], events: Change[]): Hand {
+  return hands.reduce((best, hand) => (freeAt(crew, hand, events) < freeAt(crew, best, events) ? hand : best));
+}
+
+const hourOf = (ms: number) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
+
+// A model whose time is over gets the job back.
+function noteReturn(crew: Crew, hand: Hand): void {
+  const last = changes(crew).at(-1);
+  if (!last || spareNamed(crew, last.to, last.toProvider) === hand.spare) return;
+  const until = new Date(freeAt(crew, hand, changes(crew)) || crew.outside.clock()).toISOString();
+  crew.log.append('model.changed', {
+    from: last.to, to: hand.model, reason: 'back', until, fromProvider: last.toProvider, toProvider: hand.spare?.provider,
+  });
+  crew.print(`${hand.model} is back and takes over from ${String(last.to)}`);
+}
+
+interface Setback { reason: 'limit' | 'failed'; until: number }
+
+// What takes this hand off the job, if anything does.
+function setbackOf(crew: Crew, hand: Hand, result: TirionResult, failed: Turn['failed']): Setback | undefined {
+  const now = crew.outside.clock();
+  if (result.limit) {
+    const reset = Date.parse(result.limit.resetsAt ?? '');
+    // At least a minute, so that a reset time already past cannot make the same model run again and again.
+    return { reason: 'limit', until: Number.isNaN(reset) ? now + UNKNOWN_OFF_MS : Math.max(now + MINUTE, reset) };
+  }
+  // With the main model back, a spare's failure is handled like any other.
+  if (!hand.spare || offUntil(crew, undefined, changes(crew)) <= now || !failed(result)) return undefined;
+  return { reason: 'failed', until: now + SET_ASIDE_MS };
+}
+
+// Logs the change of hands and returns who is free to take over, if anyone is.
+function handOver(crew: Crew, hands: Hand[], hand: Hand, setback: Setback): Hand | undefined {
+  const change = { from: hand.model, reason: setback.reason, until: new Date(setback.until).toISOString(), fromProvider: hand.spare?.provider };
+  const events = [...changes(crew), change];
+  const next = freeHand(crew, hands, events);
+  // With nobody free it is still logged, naming who is first back, or a restart would forget this model is off.
+  const to = next ?? firstBack(crew, hands, events);
+  crew.log.append('model.changed', { ...change, to: to.model, toProvider: to.spare?.provider });
+  const what = setback.reason === 'limit' ? 'is at its limit' : 'failed and is set aside';
+  const then = next ? `${to.model} takes over` : `no model is free, ${to.model} is first back at ${hourOf(freeAt(crew, to, events))}`;
+  crew.print(`${hand.model} ${what} until ${hourOf(setback.until)}, ${then}`);
+  return next;
+}
+
+function allOff(crew: Crew, hands: Hand[]): TirionResult {
+  const events = changes(crew);
+  const resetsAt = new Date(freeAt(crew, firstBack(crew, hands, events), events)).toISOString();
+  return { ok: false, text: 'every model is at its limit', sessionId: '', costUsd: 0, ms: 0, limit: { resetsAt } };
+}
+
+interface Turn {
+  // Whether a run that hit no limit gave nothing usable.
+  failed: (result: TirionResult) => boolean;
+  // Undoes what the last model left behind, before the next one gets the same request.
+  rewind?: () => void;
+}
+
+interface Answer { result: TirionResult; model: string; provider?: string }
+
+async function askTirion(crew: Crew, options: TirionOptions, turn: Turn): Promise<Answer> {
+  const relief = crew.config.relief ?? [];
+  if (relief.length === 0) return { result: await runModel(crew, options), model: options.model };
+  const hands: Hand[] = [{ model: options.model }, ...relief.map((spare) => ({ model: spare.model, spare }))];
+  let hand = freeHand(crew, hands, changes(crew));
+  if (hand) noteReturn(crew, hand);
+  // Bounded, so that short limits which end during a long run cannot keep one request going for ever.
+  for (let runs = 0; hand && runs <= hands.length; runs++) {
+    if (runs > 0) turn.rewind?.();
+    const { model, spare } = hand;
+    const asked = spare ? { ...options, model, provider: spare.provider, keyVariable: spare.keyVariable, timeoutMs: Math.min(options.timeoutMs, SPARE_RUN_MS) } : options;
+    const result = await runModel(crew, asked);
+    const setback = setbackOf(crew, hand, result, turn.failed);
+    if (!setback) return { result, model, provider: spare?.provider };
+    hand = handOver(crew, hands, hand, setback);
+  }
+  return { result: allOff(crew, hands), model: options.model };
 }
 
 async function write(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
@@ -395,16 +514,24 @@ async function write(crew: Crew, state: CaseState): Promise<{ ok: boolean }> {
     const model = writerModels[Math.min(state.attempt, writerModels.length) - 1]!;
     // Taken after carryOver: the last attempt's test is not this Writer's work.
     const before = stageAll(crew, bench);
-    const result = await askTirion(crew, {
+    const wroteNothing = () => stageAll(crew, bench) === before;
+    const { result, ...writer } = await askTirion(crew, {
       cwd: bench.dir, prompt, model, access: 'auto', sessionsFile: sessionsFile(crew),
       timeoutMs: Math.max(5 * MINUTE, Math.min(WRITER_MS, left)),
+    }, {
+      failed: (answer) => !answer.ok && wroteNothing(),
+      rewind: () => {
+        stageAll(crew, bench);
+        git(bench.dir, 'read-tree', '--reset', '-u', before);
+      },
     });
     if (result.limit) throw new TirionLimitError(result.limit.resetsAt);
     // What Tirion says about itself decides nothing: whatever it wrote goes to the proof.
-    if (!result.ok && stageAll(crew, bench) === before) throw new WriterFailed(`the Writer failed: ${result.text.slice(0, 300)}`);
+    if (!result.ok && wroteNothing()) throw new WriterFailed(`the Writer failed: ${result.text.slice(0, 300)}`);
     state.head = commitAll(crew, bench, titleOf(state));
     git(crew.root, 'update-ref', `refs/heads/${branchOf(state)}`, state.head);
-    logOnce(crew, 'case.written', state, { model, complete: result.ok, sessionId: result.sessionId, costUsd: result.costUsd, ms: result.ms });
+    // The model that really wrote it, and its provider when that was a spare.
+    logOnce(crew, 'case.written', state, { ...writer, complete: result.ok, sessionId: result.sessionId, costUsd: result.costUsd, ms: result.ms });
     return { ok: true };
   } finally {
     removeBench(crew.root, bench.dir);
@@ -524,15 +651,17 @@ async function runAttempt(crew: Crew, state: CaseState, progress: () => void, su
   if (state.checkpoint && state.checkpoint.nextNodeIds.length === 0) return;
   let failure: unknown;
   const keep = (error: unknown) => { failure = error; };
+  // An error report is JSON too, so only an answer that lists breaks counts.
+  const listsBreaks = (result: TirionResult) => Array.isArray(answerJson(result.text)?.breaks);
   const model = tirionModel(crew.config.inspectorModel, {
     cwd: crew.root,
     timeoutMs: 5 * MINUTE,
     run: async (options) => {
-      const result = await askTirion(crew, { ...options, sessionsFile: sessionsFile(crew) });
+      const turn = { failed: (answer: TirionResult) => !answer.ok && !listsBreaks(answer) };
+      const { result } = await askTirion(crew, { ...options, sessionsFile: sessionsFile(crew) }, turn);
       if (result.limit) keep(new TirionLimitError(result.limit.resetsAt));
       else if (!result.ok) {
-        // An error report is JSON too, so only an answer that lists breaks counts.
-        if (Array.isArray(answerJson(result.text)?.breaks)) return { ...result, ok: true };
+        if (listsBreaks(result)) return { ...result, ok: true };
         keep(new TirionFailed(`the Inspector failed: ${result.text.slice(0, 300)}`));
       }
       return result;
