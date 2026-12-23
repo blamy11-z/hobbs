@@ -385,6 +385,9 @@ async function runModel(crew: Crew, options: TirionOptions): Promise<TirionResul
 // Who can do a job: the model that was asked for (no spare), or a spare.
 interface Hand { model: string; spare?: Relief }
 
+// Everyone who can do one job. The model that was asked for is always among them.
+type Hands = [Hand, ...Hand[]];
+
 type Change = Record<string, unknown>;
 
 const changes = (crew: Crew): Change[] => crew.log.events.filter((event) => event.kind === 'model.changed');
@@ -413,8 +416,8 @@ function freeAt(crew: Crew, hand: Hand, events: Change[]): number {
 
 const freeHand = (crew: Crew, hands: Hand[], events: Change[]) => hands.find((hand) => freeAt(crew, hand, events) <= crew.outside.clock());
 
-function firstBack(crew: Crew, hands: Hand[], events: Change[]): Hand {
-  return hands.reduce((best, hand) => (freeAt(crew, hand, events) < freeAt(crew, best, events) ? hand : best));
+function firstBack(crew: Crew, hands: Hands, events: Change[]): Hand {
+  return hands.reduce((best, hand) => (freeAt(crew, hand, events) < freeAt(crew, best, events) ? hand : best), hands[0]);
 }
 
 const hourOf = (ms: number) => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
@@ -446,7 +449,7 @@ function setbackOf(crew: Crew, hand: Hand, result: TirionResult, failed: Turn['f
 }
 
 // Logs the change of hands and returns who is free to take over, if anyone is.
-function handOver(crew: Crew, hands: Hand[], hand: Hand, setback: Setback): Hand | undefined {
+function handOver(crew: Crew, hands: Hands, hand: Hand, setback: Setback): Hand | undefined {
   const change = { from: hand.model, reason: setback.reason, until: new Date(setback.until).toISOString(), fromProvider: hand.spare?.provider };
   const events = [...changes(crew), change];
   const next = freeHand(crew, hands, events);
@@ -459,7 +462,7 @@ function handOver(crew: Crew, hands: Hand[], hand: Hand, setback: Setback): Hand
   return next;
 }
 
-function allOff(crew: Crew, hands: Hand[]): TirionResult {
+function allOff(crew: Crew, hands: Hands): TirionResult {
   const events = changes(crew);
   const resetsAt = new Date(freeAt(crew, firstBack(crew, hands, events), events)).toISOString();
   return { ok: false, text: 'every model is at its limit', sessionId: '', costUsd: 0, ms: 0, limit: { resetsAt } };
@@ -477,7 +480,7 @@ interface Answer { result: TirionResult; model: string; provider?: string }
 async function askTirion(crew: Crew, options: TirionOptions, turn: Turn): Promise<Answer> {
   const relief = crew.config.relief ?? [];
   if (relief.length === 0) return { result: await runModel(crew, options), model: options.model };
-  const hands: Hand[] = [{ model: options.model }, ...relief.map((spare) => ({ model: spare.model, spare }))];
+  const hands: Hands = [{ model: options.model }, ...relief.map((spare) => ({ model: spare.model, spare }))];
   let hand = freeHand(crew, hands, changes(crew));
   if (hand) noteReturn(crew, hand);
   // Bounded, so that short limits which end during a long run cannot keep one request going for ever.
