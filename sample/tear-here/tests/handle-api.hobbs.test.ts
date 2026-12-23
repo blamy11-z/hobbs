@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { Hub, handleApi } from '../shared/parcel.ts';
+import { Hub, handleApi, type Store } from '../shared/parcel.ts';
+
+const memStore = (): Store => {
+  const m = new Map<string, unknown>();
+  return { get: async (k) => structuredClone(m.get(k) ?? null), set: async (k, v) => void m.set(k, structuredClone(v)) };
+};
 
 const call = async (hub: Hub, method: string, path: string, body?: unknown) => {
   const r = await handleApi(hub, new Request('http://x' + path, { method, body: body ? JSON.stringify(body) : undefined }), 'test');
@@ -128,5 +133,19 @@ describe('open and health routes', () => {
     const g = await call(hub, 'GET', '/api/open/doesnotexist');
     expect(g.status).toBe(404);
     expect(g.data.error).toBe('This parcel does not exist. Check the link.');
+  });
+
+  it('the health check reports blobs when a blob store is configured, so the operator is not told parcels live only in memory', async () => {
+    const hub = new Hub(memStore());
+    const h = await call(hub, 'GET', '/api/health');
+    expect(h.status).toBe(200);
+    expect(h.data).toEqual({ ok: true, parcels: 0, live: 0, store: 'blobs' });
+  });
+
+  it('the health check counts a parcel made on a blob-backed server and keeps reporting blobs, so the monitor sees saved parcels as saved', async () => {
+    const hub = new Hub(memStore());
+    await call(hub, 'POST', '/api/parcels', { to: 'Mom', from: 'Anna' });
+    const h = await call(hub, 'GET', '/api/health');
+    expect(h.data).toEqual({ ok: true, parcels: 1, live: 0, store: 'blobs' });
   });
 });
