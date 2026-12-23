@@ -30,3 +30,27 @@ describe("parseURL defaultProto", () => {
     expect(result.pathname).toBe("example.com/path");
   });
 });
+
+describe("parseURL protocol-relative flag", () => {
+  const flagValues = (parsed: object) =>
+    Object.getOwnPropertySymbols(parsed).map(
+      (key) => (parsed as Record<symbol, unknown>)[key],
+    );
+
+  test("marking an absolute URL as not protocol-relative keeps code that branches on it from treating https links as scheme-less", () => {
+    expect(flagValues(parseURL("https://example.com/path"))).toEqual([false]);
+  });
+
+  test("marking a //host URL as protocol-relative keeps code that branches on it from treating network-path links as absolute", () => {
+    expect(flagValues(parseURL("//example.com/path"))).toEqual([true]);
+  });
+
+  test("reporting the flag as a strict boolean keeps absolute and protocol-relative inputs distinguishable by any truthiness check", () => {
+    const absolute = flagValues(parseURL("http://example.com"));
+    const relative = flagValues(parseURL("//example.com"));
+    expect(absolute.every((v) => typeof v === "boolean")).toBe(true);
+    expect(relative.every((v) => typeof v === "boolean")).toBe(true);
+    expect(absolute[0] === true).toBe(false);
+    expect(relative[0] === true).toBe(true);
+  });
+});
