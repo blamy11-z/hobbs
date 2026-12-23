@@ -263,4 +263,24 @@ describe('published point limits', () => {
   it('publishes a tear limit of 30000 numbers per layer, so whoever tears up to the published limit is not promised more tearing than a layer is meant to hold', () => {
     expect(LIMITS.tearPoints).toBe(30000);
   });
+
+  it('publishes a paper drawing limit of 8000 numbers, so whoever draws up to the published limit is not promised more drawing than a paper is meant to hold', () => {
+    expect(LIMITS.paperPoints).toBe(8000);
+  });
+});
+
+describe('paper drawing limit', () => {
+  const strokesEndingWith = (last: number) => [
+    ...Array.from({ length: 6 }, () => ({ c: 0, pts: Array(1200).fill(5) })),
+    { c: 0, pts: Array(last).fill(5) },
+  ];
+  const numbersKept = (p: ReturnType<typeof cleanPaper>) => p.strokes.reduce((n, s) => n + s.pts.length, 0);
+
+  it('keeps a paper drawn with exactly 8000 numbers whole, so a full paper of drawing is not cut short', () => {
+    expect(numbersKept(cleanPaper({ strokes: strokesEndingWith(800) }))).toBe(8000);
+  });
+
+  it('cuts a paper drawn with 8001 numbers back to 8000, so a paper never holds more drawing than its limit allows', () => {
+    expect(numbersKept(cleanPaper({ strokes: strokesEndingWith(801) }))).toBe(8000);
+  });
 });
